@@ -456,7 +456,8 @@ export const InvoicesTab: React.FC = () => {
                                         setImageGenInvoice(null);
                                         
                                         // === DUPLICATE CHECK (Layer 1): warn if already sent today ===
-                                        const todayCheck = new Date().toISOString().substring(0, 10);
+                                        // ✅ FIX M1: Use Vietnam timezone to match server
+                                        const todayCheck = new Date(new Date().getTime() + 7 * 60 * 60 * 1000).toISOString().substring(0, 10);
                                         const alreadySentToday = matchedInvoices.filter(inv => 
                                             inv.lastReminderDate && inv.lastReminderDate.substring(0, 10) === todayCheck
                                         );
@@ -687,6 +688,7 @@ export const InvoicesTab: React.FC = () => {
                     jobId={activeJobId}
                     onClose={() => setActiveJobId(null)}
                     onComplete={() => {}}
+                    onRetry={(newJobId) => setActiveJobId(newJobId)}
                 />
             )}
             

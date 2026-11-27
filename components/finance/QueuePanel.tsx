@@ -6,9 +6,10 @@ interface QueuePanelProps {
   jobId: string;
   onClose: () => void;
   onComplete?: (job: SendJob) => void;
+  onRetry?: (newJobId: string) => void; // ✅ FIX M3: callback instead of reload
 }
 
-export function QueuePanel({ jobId, onClose, onComplete }: QueuePanelProps) {
+export function QueuePanel({ jobId, onClose, onComplete, onRetry }: QueuePanelProps) {
   const [job, setJob] = useState<SendJob | null>(null);
   const [error, setError] = useState('');
   const [showDetails, setShowDetails] = useState(false);
@@ -28,18 +29,23 @@ export function QueuePanel({ jobId, onClose, onComplete }: QueuePanelProps) {
     }
   }, [jobId, onComplete]);
 
-  // Poll every 5s while job is active
+  // ✅ FIX M2: Only depend on jobId, not job?.status (prevents re-creating interval)
   useEffect(() => {
     fetchStatus();
-    const interval = setInterval(() => {
-      if (job && (job.status === 'completed' || job.status === 'partial' || job.status === 'failed')) {
-        clearInterval(interval);
-        return;
+    const interval = setInterval(async () => {
+      const result = await getQueueStatus(jobId);
+      if (result.success && result.job) {
+        setJob(result.job);
+        const st = result.job.status;
+        if (st === 'completed' || st === 'partial' || st === 'failed') {
+          clearInterval(interval);
+          onComplete();
+        }
       }
-      fetchStatus();
     }, 5000);
     return () => clearInterval(interval);
-  }, [fetchStatus, job?.status]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jobId]);
 
   const isActive = job && (job.status === 'queued' || job.status === 'processing');
   const isDone = job && (job.status === 'completed' || job.status === 'partial' || job.status === 'failed');
@@ -59,11 +65,16 @@ export function QueuePanel({ jobId, onClose, onComplete }: QueuePanelProps) {
         name: r.studentName,
         parentPhone: r.phone,
         invoiceId: r.invoiceId,
-        amount: 0,
+        amount: r.amount || 0, // ✅ FIX M4: Use stored amount
       }));
       const result = await queueRetryFailed(retryStudents);
       if (result.success && result.jobId) {
-        window.location.reload();
+        // ✅ FIX M3: Use callback instead of page reload
+        if (onRetry) {
+          onRetry(result.jobId);
+        } else {
+          window.location.reload(); // fallback
+        }
       } else {
         setError(result.error || 'Gửi lại thất bại');
       }

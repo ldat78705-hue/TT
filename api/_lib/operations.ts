@@ -1231,6 +1231,41 @@ export function applyOperation(
             break;
         }
 
+        // ✅ Atomic callback update — runs inside lock, reads fresh data
+        case 'queueCallbackUpdate': {
+            if (!data.sendJobs) data.sendJobs = [];
+            const { jobId, studentId, status: cbStatus, error: cbError } = payload;
+            const cbJob = data.sendJobs.find((j: any) => j.id === jobId);
+            if (!cbJob) break; // Job not found — skip silently
+
+            const cbResult = cbJob.results.find((r: any) => r.studentId === studentId);
+            if (!cbResult) break; // ✅ FIX H4: skip if studentId not in job
+
+            // ✅ FIX H3: Idempotency guard — don't re-process already processed results
+            if (cbResult.status !== 'pending') break;
+
+            // Update result
+            cbResult.status = cbStatus;
+            cbResult.error = cbError || undefined;
+            cbResult.sentAt = cbStatus === 'sent' ? getVietnamTime() : undefined;
+
+            // Recount progress (atomic, inside lock, on fresh data)
+            const sentC = cbJob.results.filter((r: any) => r.status === 'sent').length;
+            const failedC = cbJob.results.filter((r: any) => r.status === 'failed').length;
+            const skippedC = cbJob.results.filter((r: any) => r.status === 'skipped' || r.status === 'duplicate').length;
+            const doneC = sentC + failedC + skippedC;
+
+            cbJob.progress = { sent: sentC, failed: failedC, skipped: skippedC };
+
+            if (doneC >= cbJob.totalStudents) {
+                cbJob.status = failedC > 0 ? 'partial' : 'completed';
+                cbJob.completedAt = getVietnamTime();
+            } else {
+                cbJob.status = 'processing';
+            }
+            break;
+        }
+
         default:
             throw new Error(`Thao tác không xác định: ${op}`);
     }

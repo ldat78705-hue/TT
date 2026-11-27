@@ -282,6 +282,7 @@ export const UnpaidStudentsReport: React.FC = () => {
                         jobId={activeJobId}
                         onClose={() => setActiveJobId(null)}
                         onComplete={() => {}}
+                        onRetry={(newJobId) => setActiveJobId(newJobId)}
                     />
                 )}
 
@@ -398,7 +399,7 @@ export const UnpaidStudentsReport: React.FC = () => {
                                         setImageGenStudent(null);
                                         
                                         // === DUPLICATE CHECK (Layer 1): warn if already sent today ===
-                                        const todayCheck = new Date().toISOString().substring(0, 10);
+                                        const todayCheck = new Date(new Date().getTime() + 7 * 60 * 60 * 1000).toISOString().substring(0, 10);
                                         const alreadySentStudents = selectedStudentObjs.filter(s => {
                                             const hasUnpaidRemindedToday = state.invoices.some(inv => 
                                                 inv.studentId === s.id && inv.status === 'UNPAID' &&

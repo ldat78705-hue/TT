@@ -301,38 +301,35 @@ export default async function handler(req: any, res: any) {
             if (!expectedApiKey || providedKey !== expectedApiKey) {
                 return res.status(401).json({ error: 'API key callback không hợp lệ' });
             }
-            // Process callback directly
-            const cbData = await getSplitData(cbCenterId);
+
             const { jobId: cbJobId, studentId: cbStudentId, invoiceId: cbInvoiceId, status: cbStatus, error: cbError } = payload;
             if (!cbJobId || !cbStudentId) {
                 return res.status(400).json({ error: 'Thiếu jobId hoặc studentId' });
             }
-            const job = (cbData.sendJobs || []).find((j: any) => j.id === cbJobId);
-            if (!job) {
-                return res.status(404).json({ error: 'Job không tồn tại' });
-            }
-            const resultEntry = job.results.find((r: any) => r.studentId === cbStudentId);
-            if (resultEntry) {
-                resultEntry.status = cbStatus;
-                resultEntry.error = cbError || undefined;
-                resultEntry.sentAt = cbStatus === 'sent' ? getVietnamTime() : undefined;
-            }
-            const sentCount = job.results.filter((r: any) => r.status === 'sent').length;
-            const failedCount = job.results.filter((r: any) => r.status === 'failed').length;
-            const skippedCount = job.results.filter((r: any) => r.status === 'skipped' || r.status === 'duplicate').length;
-            const doneCount = sentCount + failedCount + skippedCount;
-            job.progress = { sent: sentCount, failed: failedCount, skipped: skippedCount };
-            if (doneCount >= job.totalStudents) {
-                job.status = failedCount > 0 ? 'partial' : 'completed';
-                job.completedAt = getVietnamTime();
-            } else {
-                job.status = 'processing';
-            }
-            await executeOperationInternal({ op: 'updateSendJob', payload: job }, cbCenterId, 'sll-worker');
+
+            // ✅ FIX C1: All mutations inside executeOperationInternal (holds lock, reads fresh data)
+            // Use a custom operation 'queueCallbackUpdate' that atomically updates job
+            const updateResult = await executeOperationInternal({
+                op: 'queueCallbackUpdate',
+                payload: {
+                    jobId: cbJobId,
+                    studentId: cbStudentId,
+                    invoiceId: cbInvoiceId,
+                    status: cbStatus,
+                    error: cbError,
+                    centerId: cbCenterId, // ✅ FIX H2: validate inside operation
+                }
+            }, cbCenterId);
+
+            // Mark invoice reminder separately (also inside lock)
             if (cbStatus === 'sent' && cbInvoiceId) {
-                await executeOperationInternal({ op: 'markInvoiceReminder', payload: { invoiceIds: [cbInvoiceId], reminderDate: getVietnamTime() } }, cbCenterId, 'sll-worker');
+                await executeOperationInternal({
+                    op: 'markInvoiceReminder',
+                    payload: { invoiceIds: [cbInvoiceId], reminderDate: getVietnamTime() }
+                }, cbCenterId);
             }
-            return res.status(200).json({ success: true, progress: job.progress, status: job.status });
+
+            return res.status(200).json({ success: true });
         } catch (error: any) {
             console.error('Queue callback error:', error);
             return res.status(500).json({ error: error.message || 'Lỗi callback' });
@@ -1845,6 +1842,7 @@ export default async function handler(req: any, res: any) {
                     studentName: st.name,
                     phone: st.parentPhone || '',
                     invoiceId: st.invoiceId || '',
+                    amount: st.amount || 0, // ✅ FIX M4: Store for retry
                     status: 'pending' as const,
                 }));
 
@@ -1876,21 +1874,46 @@ export default async function handler(req: any, res: any) {
 
                     const callbackUrl = `https://${req.headers.host}/api/zalo`;
                     
-                    // Fire and forget — SLL will process async and callback
-                    fetch(`${baseUrl}/api/zalo?p=ext/queue-send&account=${accountId}`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
-                        body: JSON.stringify({
+                    // ✅ FIX C2: Await SLL response — if SLL rejects, mark job failed and tell user
+                    try {
+                        const sllResponse = await fetch(`${baseUrl}/api/zalo?p=ext/queue-send&account=${accountId}`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
+                            body: JSON.stringify({
+                                jobId,
+                                recipients,
+                                callbackUrl,
+                                callbackApiKey: apiKey,
+                                centerId,
+                            }),
+                            signal: AbortSignal.timeout(15000), // 15s to accept job
+                        });
+                        const sllResult = await sllResponse.json();
+                        if (!sllResult.ok && !sllResult.accepted) {
+                            // SLL rejected — mark job as failed
+                            await executeOperationInternal({
+                                op: 'updateSendJob',
+                                payload: { id: jobId, status: 'failed', completedAt: getVietnamTime() }
+                            }, centerId);
+                            return res.status(200).json({
+                                success: false,
+                                error: sllResult.error || 'SLL từ chối job',
+                                jobId,
+                            });
+                        }
+                    } catch (sllErr: any) {
+                        // SLL offline or timeout — mark job as failed
+                        console.error(`[queue] SLL unreachable for job ${jobId}:`, sllErr.message);
+                        await executeOperationInternal({
+                            op: 'updateSendJob',
+                            payload: { id: jobId, status: 'failed', completedAt: getVietnamTime() }
+                        }, centerId);
+                        return res.status(200).json({
+                            success: false,
+                            error: `SLL không phản hồi: ${sllErr.message}`,
                             jobId,
-                            recipients,
-                            callbackUrl,
-                            callbackApiKey: apiKey,
-                            centerId,
-                        }),
-                        signal: AbortSignal.timeout(10000), // 10s to accept job
-                    }).catch(err => {
-                        console.error(`[queue] Failed to send job ${jobId} to SLL:`, err.message);
-                    });
+                        });
+                    }
                 }
 
                 return res.status(200).json({

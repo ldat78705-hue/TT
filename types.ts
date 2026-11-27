@@ -325,6 +325,7 @@ export interface SendJobResult {
   studentName: string;
   phone: string;
   invoiceId?: string;
+  amount?: number; // ✅ FIX M4: Store amount for accurate retry
   status: 'sent' | 'failed' | 'skipped' | 'duplicate' | 'pending';
   error?: string;
   sentAt?: string;

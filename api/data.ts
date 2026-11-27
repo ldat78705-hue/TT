@@ -638,6 +638,7 @@ function getAffectedCollections(opName: string): string[] | null {
         // Send Jobs
         addSendJob: ['sendJobs'],
         updateSendJob: ['sendJobs'],
+        queueCallbackUpdate: ['sendJobs'],
         // Maintenance
         recalculateAllInvoices: ['invoices'],
         // CRITICAL: clearCollections only clears NON-SHARDED data now (safe behavior)
