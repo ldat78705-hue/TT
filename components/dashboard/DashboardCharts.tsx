@@ -337,15 +337,15 @@ export const DashboardCharts: React.FC<Props> = ({ transactions, income, expense
                             <div className="flex-1 space-y-3 text-sm w-full">
                                 <div className="flex items-center justify-between p-2 rounded-lg bg-emerald-50 dark:bg-emerald-900/20">
                                     <span className="flex items-center gap-2"><span className="w-3 h-3 rounded-full bg-emerald-500"></span> Đã thu ({allUnpaid.paidCount} HĐ)</span>
-                                    <span className="font-bold text-emerald-600">{allUnpaid.paidAmount.toLocaleString('vi-VN')}₫</span>
+                                    <span className="font-bold text-emerald-600 dark:text-emerald-400">{allUnpaid.paidAmount.toLocaleString('vi-VN')}₫</span>
                                 </div>
                                 <div className="flex items-center justify-between p-2 rounded-lg bg-amber-50 dark:bg-amber-900/20">
                                     <span className="flex items-center gap-2"><span className="w-3 h-3 rounded-full bg-amber-500"></span> Chưa thu ({allUnpaid.currentUnpaidCount} HĐ)</span>
-                                    <span className="font-bold text-amber-600">{allUnpaid.currentUnpaidAmount.toLocaleString('vi-VN')}₫</span>
+                                    <span className="font-bold text-amber-600 dark:text-amber-400">{allUnpaid.currentUnpaidAmount.toLocaleString('vi-VN')}₫</span>
                                 </div>
                                 <div className="flex items-center justify-between p-2 rounded-lg bg-red-50 dark:bg-red-900/20">
                                     <span className="flex items-center gap-2"><span className="w-3 h-3 rounded-full bg-red-500"></span> Quá hạn ({allUnpaid.overdueCount} HĐ)</span>
-                                    <span className="font-bold text-red-600">{allUnpaid.overdueAmount.toLocaleString('vi-VN')}₫</span>
+                                    <span className="font-bold text-red-600 dark:text-red-400">{allUnpaid.overdueAmount.toLocaleString('vi-VN')}₫</span>
                                 </div>
                             </div>
                         </div>
@@ -389,7 +389,7 @@ export const DashboardCharts: React.FC<Props> = ({ transactions, income, expense
                         const countDiff = invoiceStats.thisMonth.paidCount - invoiceStats.lastMonth.paidCount;
                         const Arrow = ({ val, suffix = '' }: { val: number; suffix?: string }) => (
                             <span className={`font-bold ${val > 0 ? 'text-emerald-600' : val < 0 ? 'text-red-500' : 'text-gray-400'}`}>
-                                {val > 0 ? '↑' : val < 0 ? '↓' : '→'} {val > 0 ? '+' : ''}{val.toLocaleString('vi-VN')}{suffix}
+                                {val > 0 ? '↑' : val < 0 ? '↓' : '→'} {val > 0 ? '+' : val < 0 ? '-' : ''}{Math.abs(val).toLocaleString('vi-VN')}{suffix}
                             </span>
                         );
                         return (<>
