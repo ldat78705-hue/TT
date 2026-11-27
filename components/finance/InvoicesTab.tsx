@@ -573,8 +573,11 @@ export const InvoicesTab: React.FC = () => {
                                         toast.error(err.message || 'Lỗi kết nối');
                                     } finally {
                                         // Cleanup uploaded images (always runs, even on error)
-                                        for (const st of studentsToSend) {
-                                            if (st.imageId) deleteDebtNoticeImage(st.imageId);
+                                        // Skip cleanup if queue was used — SLL worker still needs the image URLs
+                                        if (!activeJobId) {
+                                            for (const st of studentsToSend) {
+                                                if (st.imageId) deleteDebtNoticeImage(st.imageId);
+                                            }
                                         }
                                         setIsSendingZalo(false);
                                         setImageGenProgress('');
