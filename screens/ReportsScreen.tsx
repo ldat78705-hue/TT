@@ -17,6 +17,7 @@ import { EnrollmentReportContent } from '../components/reports/EnrollmentReportC
 import { TeacherPerformanceTab } from '../components/reports/TeacherPerformanceTab';
 import { ClassSessionReportTab } from '../components/reports/ClassSessionReportTab';
 import { WebhookLogTab } from '../components/reports/WebhookLogTab';
+import { ReminderHistoryTab } from '../components/reports/ReminderHistoryTab';
 
 const toLocalDateString = (date: Date): string => {
     const year = date.getFullYear();
@@ -25,7 +26,7 @@ const toLocalDateString = (date: Date): string => {
     return `${year}-${month}-${day}`;
 };
 
-type ReportTab = 'overview' | 'comparison' | 'attendance' | 'absent' | 'transactions' | 'tax' | 'webhook' | 'webhook_logs' | 'enrollment' | 'teacher_perf' | 'class_sessions';
+type ReportTab = 'overview' | 'comparison' | 'attendance' | 'absent' | 'transactions' | 'tax' | 'webhook' | 'webhook_logs' | 'enrollment' | 'teacher_perf' | 'class_sessions' | 'reminder_history';
 
 import { formatVietnamDate, getVietnamTime } from '../utils/date';
 import { exportFullData } from '../services/api';
@@ -527,6 +528,7 @@ export const ReportsScreen: React.FC = () => {
                     <TabButton tabId="teacher_perf">👨‍🏫 Hiệu suất GV</TabButton>
                     <TabButton tabId="class_sessions">📅 Buổi học theo lớp</TabButton>
                     <TabButton tabId="tax">Báo cáo Thuế</TabButton>
+                    <TabButton tabId="reminder_history">🔔 Lịch sử nhắc HP</TabButton>
                 </nav>
             </div>
 
@@ -638,6 +640,9 @@ export const ReportsScreen: React.FC = () => {
                         endDate={endDate}
                         classFilter={classFilter}
                     />
+                )}
+                {activeTab === 'reminder_history' && (
+                    <ReminderHistoryTab />
                 )}
             </div>
             

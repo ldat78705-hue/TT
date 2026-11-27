@@ -218,7 +218,7 @@ const AlertsAndAnnouncementsWidget: React.FC<{
 const AdminDashboard: React.FC = () => {
     const { state } = useData();
     const { role } = useAuth();
-    const { students, classes, announcements, income, expenses, teachers, attendance, transactions } = state;
+    const { students, classes, announcements, income, expenses, teachers, attendance, transactions, invoices } = state;
 
     const totalStudents = students.filter(s => s.status === PersonStatus.ACTIVE).length;
     const activeClasses = classes.filter(c => (c.classStatus || ClassStatus.ACTIVE) !== ClassStatus.ARCHIVED).length;
@@ -438,6 +438,7 @@ const AdminDashboard: React.FC = () => {
                     income={income}
                     expenses={expenses}
                     attendance={attendance}
+                    invoices={invoices}
                 />
             )}
 
