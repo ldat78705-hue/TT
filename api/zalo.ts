@@ -1176,66 +1176,66 @@ export default async function handler(req: any, res: any) {
                     
                     // 2. Send individual invoice images (with retry + adaptive rate limit)
                     const studentsWithImages = unpaidStudents.filter((s: any) => s.imageUrl);
-                    // Adaptive delay: fit within ~50s total (Vercel 60s limit minus text send time)
-                    // Each image needs: delay + ~2s network = delay + 2
-                    // Total: N * (delay + 2) <= 50 → delay = max(1.5, min(3, 50/N - 2))
-                    const baseDelay = studentsWithImages.length > 0
-                        ? Math.max(1500, Math.min(3000, Math.floor((50000 / studentsWithImages.length) - 2000)))
+                    // Giới hạn tối đa 8 ảnh/request (8 × 5s ≈ 40s + 10s text = 50s < 60s Vercel)
+                    const MAX_IMAGES = 8;
+                    const imagesToSend = studentsWithImages.slice(0, MAX_IMAGES);
+                    const remainingImages = studentsWithImages.slice(MAX_IMAGES);
+                    const baseDelay = imagesToSend.length > 0
+                        ? Math.max(1500, Math.min(3000, Math.floor((45000 / imagesToSend.length) - 2000)))
                         : 3000;
                     
                     let imagesSent = 0;
                     let imagesFailed = 0;
                     const failedStudentNames: string[] = [];
                     const skippedStudentNames: string[] = [];
-                    for (const st of unpaidStudents) {
-                        if (st.imageUrl) {
-                            let success = false;
-                            let shouldRetry = false;
-                            // Attempt 1
+                    
+                    // Gửi ảnh cho batch hiện tại
+                    for (const st of imagesToSend) {
+                        let success = false;
+                        let shouldRetry = false;
+                        try {
+                            await new Promise(r => setTimeout(r, baseDelay));
+                            const imgRes = await fetch(sllUrl, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json', 'x-api-key': sll.apiKey },
+                                body: JSON.stringify({ groupId, message: `📄 Phiếu HP - ${st.name}`, imageUrl: st.imageUrl }),
+                                signal: AbortSignal.timeout(20000),
+                            });
+                            const imgResult = await imgRes.json();
+                            if (imgResult.ok) {
+                                imagesSent++;
+                                success = true;
+                            } else {
+                                shouldRetry = true;
+                            }
+                        } catch {
+                            // Timeout/network error → KHÔNG retry
+                        }
+                        if (!success && shouldRetry) {
                             try {
-                                await new Promise(r => setTimeout(r, baseDelay));
-                                const imgRes = await fetch(sllUrl, {
+                                await new Promise(r => setTimeout(r, 4000));
+                                const imgRes2 = await fetch(sllUrl, {
                                     method: 'POST',
                                     headers: { 'Content-Type': 'application/json', 'x-api-key': sll.apiKey },
                                     body: JSON.stringify({ groupId, message: `📄 Phiếu HP - ${st.name}`, imageUrl: st.imageUrl }),
                                     signal: AbortSignal.timeout(20000),
                                 });
-                                const imgResult = await imgRes.json();
-                                if (imgResult.ok) {
+                                const imgResult2 = await imgRes2.json();
+                                if (imgResult2.ok) {
                                     imagesSent++;
                                     success = true;
-                                } else {
-                                    // SLL trả lỗi rõ ràng → an toàn để retry (chưa gửi thành công)
-                                    shouldRetry = true;
                                 }
-                            } catch {
-                                // Timeout/network error → KHÔNG retry vì có thể SLL đã gửi rồi
-                                // Chỉ đánh dấu failed
-                            }
-                            // Attempt 2 — chỉ retry khi SLL trả ok:false (chưa gửi)
-                            if (!success && shouldRetry) {
-                                try {
-                                    await new Promise(r => setTimeout(r, 4000));
-                                    const imgRes2 = await fetch(sllUrl, {
-                                        method: 'POST',
-                                        headers: { 'Content-Type': 'application/json', 'x-api-key': sll.apiKey },
-                                        body: JSON.stringify({ groupId, message: `📄 Phiếu HP - ${st.name}`, imageUrl: st.imageUrl }),
-                                        signal: AbortSignal.timeout(20000),
-                                    });
-                                    const imgResult2 = await imgRes2.json();
-                                    if (imgResult2.ok) {
-                                        imagesSent++;
-                                        success = true;
-                                    }
-                                } catch {
-                                    // Retry also failed — give up
-                                }
-                            }
-                            if (!success) {
-                                imagesFailed++;
-                                failedStudentNames.push(st.name || 'N/A');
-                            }
-                        } else {
+                            } catch {}
+                        }
+                        if (!success) {
+                            imagesFailed++;
+                            failedStudentNames.push(st.name || 'N/A');
+                        }
+                    }
+                    
+                    // HV không có ảnh
+                    for (const st of unpaidStudents) {
+                        if (!st.imageUrl) {
                             skippedStudentNames.push(st.name || 'N/A');
                         }
                     }
@@ -1265,10 +1265,57 @@ export default async function handler(req: any, res: any) {
                         message: resultMsg,
                         failedStudents: failedStudentNames,
                         skippedStudents: skippedStudentNames,
+                        imagesSent,
+                        imagesFailed,
+                        // Trả danh sách ảnh chưa gửi để client gọi tiếp
+                        remainingImages: remainingImages.map((s: any) => ({ name: s.name, imageUrl: s.imageUrl })),
                     });
                 } catch (err: any) {
                     return res.status(500).json({ error: err.message || 'Lỗi gửi nhắc HP nhóm' });
                 }
+            }
+
+            // Gửi batch ảnh vào nhóm (client gọi tiếp cho ảnh còn lại sau request đầu)
+            case 'send_group_images_batch': {
+                const { groupId: batchGrpId, images: batchImgs } = payload;
+                if (!batchGrpId || !Array.isArray(batchImgs) || batchImgs.length === 0) {
+                    return res.status(400).json({ error: 'Thiếu groupId hoặc danh sách ảnh' });
+                }
+                if (!isSLLChannel(settings)) {
+                    return res.status(400).json({ error: 'Gửi nhóm chỉ hỗ trợ kênh SLL' });
+                }
+                const batchSll = getSLLConfig(settings);
+                const batchSllUrl = `${batchSll.baseUrl}/api/zalo?p=ext/send&account=${batchSll.accountId}`;
+                const BATCH_MAX = 8;
+                const batchToSend = batchImgs.slice(0, BATCH_MAX);
+                const batchRemaining = batchImgs.slice(BATCH_MAX);
+                const batchDelay = Math.max(1500, Math.min(3000, Math.floor((50000 / batchToSend.length) - 2000)));
+                
+                let batchSent = 0, batchFailed = 0;
+                const batchFailedNames: string[] = [];
+                for (const img of batchToSend) {
+                    try {
+                        await new Promise(r => setTimeout(r, batchDelay));
+                        const imgRes = await fetch(batchSllUrl, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', 'x-api-key': batchSll.apiKey },
+                            body: JSON.stringify({ groupId: batchGrpId, message: `📄 Phiếu HP - ${img.name}`, imageUrl: img.imageUrl }),
+                            signal: AbortSignal.timeout(20000),
+                        });
+                        const r = await imgRes.json();
+                        if (r.ok) { batchSent++; } else { batchFailed++; batchFailedNames.push(img.name); }
+                    } catch {
+                        batchFailed++;
+                        batchFailedNames.push(img.name || 'N/A');
+                    }
+                }
+                return res.status(200).json({
+                    success: true,
+                    imagesSent: batchSent,
+                    imagesFailed: batchFailed,
+                    failedNames: batchFailedNames,
+                    remainingImages: batchRemaining,
+                });
             }
 
             case 'send_group_message': {

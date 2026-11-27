@@ -856,30 +856,90 @@ export const ClassesScreen: React.FC = () => {
                                             }
                                             
                                             setTuitionImageInvoice(null);
-                                            setTuitionProgress('Đang gửi vào nhóm...');
+                                            setTuitionProgress('Đang gửi text vào nhóm...');
                                             
                                             const token = JSON.parse(localStorage.getItem('educenter_user_session') || '{}').token || '';
-                                            const res = await fetch('/api/zalo', {
-                                                method: 'POST',
-                                                headers: {
-                                                    'Content-Type': 'application/json',
-                                                    'Authorization': `Bearer ${token}`,
-                                                },
-                                                body: JSON.stringify({
-                                                    action: 'send_group_tuition_reminder',
-                                                    groupId: cls.zaloGroupId,
-                                                    className: cls.name,
-                                                    unpaidStudents: studentsToSend,
-                                                }),
-                                            });
-                                            const result = await res.json();
+                                            const headers = {
+                                                'Content-Type': 'application/json',
+                                                'Authorization': `Bearer ${token}`,
+                                            };
+                                            
+                                            // Gửi request đầu (text + tối đa 8 ảnh)
+                                            let result: any;
+                                            try {
+                                                const controller = new AbortController();
+                                                const tid = setTimeout(() => controller.abort(), 55000);
+                                                const res = await fetch('/api/zalo', {
+                                                    method: 'POST',
+                                                    headers,
+                                                    body: JSON.stringify({
+                                                        action: 'send_group_tuition_reminder',
+                                                        groupId: cls.zaloGroupId,
+                                                        className: cls.name,
+                                                        unpaidStudents: studentsToSend,
+                                                    }),
+                                                    signal: controller.signal,
+                                                });
+                                                clearTimeout(tid);
+                                                const text = await res.text();
+                                                try { result = JSON.parse(text); } catch {
+                                                    result = { success: false, error: `Server error: ${text.substring(0, 100)}` };
+                                                }
+                                            } catch (fetchErr: any) {
+                                                result = { success: false, error: fetchErr.name === 'AbortError' ? 'Timeout — server mất quá lâu' : fetchErr.message };
+                                            }
+                                            
                                             if (result.success) {
-                                                // Show warning if some students had issues
-                                                if (result.failedStudents?.length > 0 || result.skippedStudents?.length > 0) {
-                                                    let warnMsg = result.message;
-                                                    toast.info(warnMsg);
+                                                // Gửi tiếp ảnh còn lại (nếu > 8 HV có ảnh)
+                                                let remaining = result.remainingImages || [];
+                                                let totalImagesSent = result.imagesSent || 0;
+                                                let totalImagesFailed = result.imagesFailed || 0;
+                                                let batchNum = 1;
+                                                
+                                                while (remaining.length > 0) {
+                                                    batchNum++;
+                                                    setTuitionProgress(`Đang gửi ảnh batch ${batchNum} (${remaining.length} ảnh còn lại)...`);
+                                                    await new Promise(r => setTimeout(r, 2000));
+                                                    
+                                                    try {
+                                                        const controller2 = new AbortController();
+                                                        const tid2 = setTimeout(() => controller2.abort(), 55000);
+                                                        const batchRes = await fetch('/api/zalo', {
+                                                            method: 'POST',
+                                                            headers,
+                                                            body: JSON.stringify({
+                                                                action: 'send_group_images_batch',
+                                                                groupId: cls.zaloGroupId,
+                                                                images: remaining,
+                                                            }),
+                                                            signal: controller2.signal,
+                                                        });
+                                                        clearTimeout(tid2);
+                                                        const batchText = await batchRes.text();
+                                                        let batchResult: any;
+                                                        try { batchResult = JSON.parse(batchText); } catch {
+                                                            batchResult = { success: false };
+                                                        }
+                                                        if (batchResult.success) {
+                                                            totalImagesSent += batchResult.imagesSent || 0;
+                                                            totalImagesFailed += batchResult.imagesFailed || 0;
+                                                            remaining = batchResult.remainingImages || [];
+                                                        } else {
+                                                            totalImagesFailed += remaining.length;
+                                                            remaining = [];
+                                                        }
+                                                    } catch {
+                                                        totalImagesFailed += remaining.length;
+                                                        remaining = [];
+                                                    }
+                                                }
+                                                
+                                                // Hiện kết quả
+                                                const msg = `${result.message}${totalImagesSent > (result.imagesSent || 0) ? ` (tổng ${totalImagesSent} ảnh)` : ''}`;
+                                                if (result.failedStudents?.length > 0 || result.skippedStudents?.length > 0 || totalImagesFailed > 0) {
+                                                    toast.info(msg);
                                                 } else {
-                                                    toast.success(result.message || 'Đã gửi nhắc HP vào nhóm!');
+                                                    toast.success(msg);
                                                 }
                                                 // Ghi nhận lần nhắc nhóm — localStorage + DB (lastGroupReminderDate riêng)
                                                 const reminderDate = new Date().toISOString();
