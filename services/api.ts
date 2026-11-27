@@ -398,12 +398,29 @@ export async function zaloGetFollowersList() {
 }
 
 export async function zaloSendOverdueReminders(students: { name: string; parentName: string; parentPhone?: string; zaloUserId?: string; amount: number; imageUrl?: string; imageStoragePath?: string }[]) {
-    const response = await fetch('/api/zalo', {
-        method: 'POST',
-        headers: getHeaders(),
-        body: JSON.stringify({ action: 'send_overdue_reminders', students }),
-    });
-    return response.json();
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 55000); // 55s client timeout < 60s Vercel
+    try {
+        const response = await fetch('/api/zalo', {
+            method: 'POST',
+            headers: getHeaders(),
+            body: JSON.stringify({ action: 'send_overdue_reminders', students }),
+            signal: controller.signal,
+        });
+        clearTimeout(timeoutId);
+        const text = await response.text();
+        try {
+            return JSON.parse(text);
+        } catch {
+            return { success: false, error: `Server error: ${text.substring(0, 100)}`, summary: { sent: 0, failed: students.length, skipped: 0 } };
+        }
+    } catch (err: any) {
+        clearTimeout(timeoutId);
+        if (err.name === 'AbortError') {
+            return { success: false, error: 'Timeout — server mất quá lâu để phản hồi', summary: { sent: 0, failed: students.length, skipped: 0 } };
+        }
+        throw err;
+    }
 }
 
 export async function uploadDebtImage(imageBase64: string, studentId: string, _studentName: string): Promise<{ success: boolean; imageUrl?: string; storagePath?: string; error?: string }> {
