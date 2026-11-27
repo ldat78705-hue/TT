@@ -407,6 +407,7 @@ export const InvoicesTab: React.FC = () => {
                                     const isSllChannel = state.settings?.zaloChannel === 'sll' && state.settings?.sllBaseUrl && state.settings?.sllApiKey && state.settings?.sllAccountId;
                                     
                                     const studentsToSend: any[] = [];
+                                    const matchedInvoices: typeof selectedUnpaidInvoices = []; // Track invoice song song
                                     try {
                                         
                                         for (let i = 0; i < selectedUnpaidInvoices.length; i++) {
@@ -446,6 +447,7 @@ export const InvoicesTab: React.FC = () => {
                                             }
                                             
                                             studentsToSend.push(studentData);
+                                            matchedInvoices.push(inv); // ✅ Giữ sync 1:1 với studentsToSend
                                         }
                                         
                                         
@@ -458,7 +460,7 @@ export const InvoicesTab: React.FC = () => {
                                         
                                         for (let batchStart = 0; batchStart < studentsToSend.length; batchStart += BATCH_SIZE) {
                                             const batch = studentsToSend.slice(batchStart, batchStart + BATCH_SIZE);
-                                            const batchInvoices = selectedUnpaidInvoices.slice(batchStart, batchStart + BATCH_SIZE);
+                                            const batchInvoices = matchedInvoices.slice(batchStart, batchStart + BATCH_SIZE);
                                             const batchNum = Math.floor(batchStart / BATCH_SIZE) + 1;
                                             const totalBatches = Math.ceil(studentsToSend.length / BATCH_SIZE);
                                             setImageGenProgress(`Đang gửi ${batchNum}/${totalBatches} (${batchStart + 1}-${Math.min(batchStart + BATCH_SIZE, studentsToSend.length)}/${studentsToSend.length} HV)...`);

@@ -873,8 +873,8 @@ export default async function handler(req: any, res: any) {
                             let sendResult = await sendViaSLL(sll.baseUrl, sll.apiKey, sll.accountId, phone, finalMessage);
                             if (!sendResult.ok && sendResult.error && !sendResult.error.includes('timeout')) {
                                 // SLL trả lỗi rõ ràng (không phải timeout) → an toàn retry
-                                console.warn(`[send_overdue] Text fail lần 1: ${sendResult.error}. Retry sau 5s...`);
-                                await new Promise(r => setTimeout(r, 5000));
+                                console.warn(`[send_overdue] Text fail lần 1: ${sendResult.error}. Retry sau 3s...`);
+                                await new Promise(r => setTimeout(r, 3000));
                                 sendResult = await sendViaSLL(sll.baseUrl, sll.apiKey, sll.accountId, phone, finalMessage);
                                 if (!sendResult.ok) {
                                     console.error(`[send_overdue] Text fail lần 2: ${sendResult.error}`);
