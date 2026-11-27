@@ -451,32 +451,46 @@ export const InvoicesTab: React.FC = () => {
                                         
                                         setImageGenInvoice(null);
                                         
-                                        // Chia batch (tối đa 4 HV/batch) để tránh Vercel 60s timeout
-                                        const BATCH_SIZE = 4;
+                                        // Chia batch (tối đa 5 HV/batch) để tránh Vercel 60s timeout
+                                        // Server: 5 HV × (3s text + 2s img_delay + 3s img + 3s delay) ≈ 55s < 60s
+                                        const BATCH_SIZE = 5;
                                         let totalSent = 0, totalFailed = 0, totalSkipped = 0;
-                                        const allSentInvoiceIds: string[] = [];
                                         
                                         for (let batchStart = 0; batchStart < studentsToSend.length; batchStart += BATCH_SIZE) {
                                             const batch = studentsToSend.slice(batchStart, batchStart + BATCH_SIZE);
+                                            const batchInvoices = selectedUnpaidInvoices.slice(batchStart, batchStart + BATCH_SIZE);
                                             const batchNum = Math.floor(batchStart / BATCH_SIZE) + 1;
                                             const totalBatches = Math.ceil(studentsToSend.length / BATCH_SIZE);
-                                            setImageGenProgress(`Đang gửi batch ${batchNum}/${totalBatches} (${batchStart + 1}-${Math.min(batchStart + BATCH_SIZE, studentsToSend.length)}/${studentsToSend.length} HV)...`);
+                                            setImageGenProgress(`Đang gửi ${batchNum}/${totalBatches} (${batchStart + 1}-${Math.min(batchStart + BATCH_SIZE, studentsToSend.length)}/${studentsToSend.length} HV)...`);
                                             
                                             try {
                                                 const result = await zaloSendOverdueReminders(batch);
                                                 if (result.success) {
-                                                    totalSent += result.summary.sent || 0;
+                                                    const batchSent = result.summary.sent || 0;
+                                                    totalSent += batchSent;
                                                     totalFailed += result.summary.failed || 0;
                                                     totalSkipped += result.summary.skipped || 0;
-                                                    // Ghi nhận invoice IDs đã gửi thành công trong batch
-                                                    if (result.summary.sent > 0) {
-                                                        const batchInvIds = selectedUnpaidInvoices
-                                                            .slice(batchStart, batchStart + BATCH_SIZE)
-                                                            .map(inv => inv.id);
-                                                        allSentInvoiceIds.push(...batchInvIds);
+                                                    // ✅ GHI NHẬN NGAY sau mỗi batch thành công (tránh mất data nếu batch sau lỗi)
+                                                    if (batchSent > 0) {
+                                                        const batchInvIds = batchInvoices.map(inv => inv.id);
+                                                        markInvoiceReminder({ invoiceIds: batchInvIds, reminderDate: new Date().toISOString() }).catch(console.warn);
+                                                        for (const inv of batchInvoices) {
+                                                            const student = state.students.find(s => s.id === inv.studentId);
+                                                            if (student) {
+                                                                addReminderEntry({
+                                                                    studentId: student.id,
+                                                                    studentName: student.name,
+                                                                    parentName: student.parentName,
+                                                                    phone: student.parentPhone || student.phone || '',
+                                                                    method: 'text',
+                                                                    invoiceId: inv.id,
+                                                                    source: 'invoices_bulk',
+                                                                    amount: inv.amount,
+                                                                });
+                                                            }
+                                                        }
                                                     }
                                                 } else {
-                                                    // Batch lỗi → đếm tất cả là failed
                                                     totalFailed += batch.length;
                                                     console.warn(`Batch ${batchNum} error:`, result.error);
                                                 }
@@ -493,28 +507,9 @@ export const InvoicesTab: React.FC = () => {
                                         
                                         // Thông báo tổng kết
                                         if (totalSent > 0) {
-                                            toast.success(`Gửi nhắc HĐ: ${totalSent} thành công, ${totalFailed} thất bại, ${totalSkipped} bỏ qua`);
-                                            try {
-                                                await markInvoiceReminder({ invoiceIds: allSentInvoiceIds, reminderDate: new Date().toISOString() });
-                                            } catch (e) { console.warn('Failed to mark reminder date:', e); }
-                                            // Ghi localStorage cho badge 🔔
-                                            for (const inv of selectedUnpaidInvoices) {
-                                                const student = state.students.find(s => s.id === inv.studentId);
-                                                if (student) {
-                                                    addReminderEntry({
-                                                        studentId: student.id,
-                                                        studentName: student.name,
-                                                        parentName: student.parentName,
-                                                        phone: student.parentPhone || student.phone || '',
-                                                        method: 'text',
-                                                        invoiceId: inv.id,
-                                                        source: 'invoices_bulk',
-                                                        amount: inv.amount,
-                                                    });
-                                                }
-                                            }
+                                            toast.success(`Gửi nhắc HĐ: ${totalSent} thành công${totalFailed > 0 ? `, ${totalFailed} thất bại` : ''}${totalSkipped > 0 ? `, ${totalSkipped} bỏ qua` : ''}`);
                                         } else {
-                                            toast.error(`Gửi thất bại: ${totalFailed} HV lỗi, ${totalSkipped} bỏ qua`);
+                                            toast.error(`Gửi thất bại: ${totalFailed} HV lỗi${totalSkipped > 0 ? `, ${totalSkipped} bỏ qua` : ''}`);
                                         }
                                         
                                     } catch (err: any) {

@@ -899,9 +899,9 @@ export default async function handler(req: any, res: any) {
                         } catch (err: any) {
                             results.push({ studentName: student.name, parentName: student.parentName || '', parentPhone: phone, phone: phone, amount: student.amount, className: student.className || '', status: 'failed', reason: err.message });
                         }
-                        // Đợi 5s giữa mỗi học sinh (tránh Zalo rate limit)
+                        // Delay giữa mỗi HV: 3s (tránh rate limit, nhưng phải fit trong 60s Vercel)
                         if (si < overdueStudents.length - 1) {
-                            await new Promise(r => setTimeout(r, 5000));
+                            await new Promise(r => setTimeout(r, 3000));
                         }
                     }
                 } else {
