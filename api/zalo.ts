@@ -1857,8 +1857,16 @@ export default async function handler(req: any, res: any) {
                     results: jobResults,
                 };
 
+                // Queue only supports SLL channel
+                if (!isSLLChannel(settings)) {
+                    return res.status(400).json({
+                        success: false,
+                        error: 'Queue chỉ hỗ trợ kênh SLL. Vui lòng dùng gửi trực tiếp cho OA.',
+                    });
+                }
+
                 // Save job to Firestore
-                await executeOperationInternal({ op: 'addSendJob', payload: newJob }, centerId, userId || 'system');
+                await executeOperationInternal({ op: 'addSendJob', payload: newJob }, centerId);
 
                 // Send to SLL worker
                 if (isSLLChannel(settings)) {

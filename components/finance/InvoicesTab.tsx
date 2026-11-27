@@ -410,6 +410,7 @@ export const InvoicesTab: React.FC = () => {
                                     
                                     const studentsToSend: any[] = [];
                                     const matchedInvoices: typeof selectedUnpaidInvoices = []; // Track invoice song song
+                                    let usedQueue = false; // ✅ FIX: local flag for image cleanup (avoids stale closure)
                                     try {
                                         
                                         for (let i = 0; i < selectedUnpaidInvoices.length; i++) {
@@ -496,6 +497,7 @@ export const InvoicesTab: React.FC = () => {
                                             const queueResult = await queueBulkSend(queueStudents);
                                             if (queueResult.success && queueResult.jobId) {
                                                 setActiveJobId(queueResult.jobId);
+                                                usedQueue = true; // ✅ FIX: local flag for finally block
                                                 toast.success(queueResult.message || `Đã xếp hàng ${queueResult.queued} HV`);
                                             } else if (queueResult.success && !queueResult.jobId) {
                                                 // All duplicates
@@ -575,7 +577,7 @@ export const InvoicesTab: React.FC = () => {
                                     } finally {
                                         // Cleanup uploaded images (always runs, even on error)
                                         // Skip cleanup if queue was used — SLL worker still needs the image URLs
-                                        if (!activeJobId) {
+                                        if (!usedQueue) {
                                             for (const st of studentsToSend) {
                                                 if (st.imageId) deleteDebtNoticeImage(st.imageId);
                                             }

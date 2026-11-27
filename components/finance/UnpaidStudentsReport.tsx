@@ -351,6 +351,7 @@ export const UnpaidStudentsReport: React.FC = () => {
                                     
                                     
                                     const studentsToSend: any[] = [];
+                                    let usedQueue = false; // ✅ FIX: local flag for image cleanup (avoids stale closure)
                                     try {
                                         // Build student data with optional image URLs (SLL only)
                                         
@@ -437,6 +438,7 @@ export const UnpaidStudentsReport: React.FC = () => {
                                             const queueResult = await queueBulkSend(queueStudents);
                                             if (queueResult.success && queueResult.jobId) {
                                                 setActiveJobId(queueResult.jobId);
+                                                usedQueue = true; // ✅ FIX: local flag for finally block
                                                 toast.success(queueResult.message || `Đã xếp hàng ${queueResult.queued} HV`);
                                             } else if (queueResult.success && !queueResult.jobId) {
                                                 toast.info(queueResult.message);
@@ -515,7 +517,7 @@ export const UnpaidStudentsReport: React.FC = () => {
                                     } finally {
                                         // Cleanup uploaded images (always runs)
                                         // Skip cleanup if queue was used — SLL worker still needs the image URLs
-                                        if (!activeJobId) {
+                                        if (!usedQueue) {
                                             for (const st of studentsToSend) {
                                                 if (st.imageId) {
                                                     deleteDebtNoticeImage(st.imageId);

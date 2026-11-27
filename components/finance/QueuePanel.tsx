@@ -39,7 +39,7 @@ export function QueuePanel({ jobId, onClose, onComplete, onRetry }: QueuePanelPr
         const st = result.job.status;
         if (st === 'completed' || st === 'partial' || st === 'failed') {
           clearInterval(interval);
-          onComplete();
+          onComplete?.(result.job);
         }
       }
     }, 5000);
