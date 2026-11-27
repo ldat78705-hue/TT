@@ -12,11 +12,12 @@ import { ListItemCard } from '../common/ListItemCard';
 import { BulkDebtPrintModal } from './BulkDebtPrintModal';
 import { PaymentModal } from './PaymentModal';
 import { ClassDebtReportModal } from './ClassDebtReportModal';
-import { zaloSendOverdueReminders } from '../../services/api';
+import { zaloSendOverdueReminders, queueBulkSend } from '../../services/api';
 import { uploadDebtNoticeImage, deleteDebtNoticeImage } from '../../utils/firebaseStorage';
 import { getStudentZaloPhone } from '../../utils/zaloDeepLink';
 import { ZaloSendModal } from './ZaloSendModal';
 import { addReminderEntry, getStudentReminderLabel } from '../../utils/zaloReminderHistory';
+import { QueuePanel } from './QueuePanel';
 import { DebtNotice } from './DebtNotice';
 
 declare global {
@@ -39,6 +40,7 @@ export const UnpaidStudentsReport: React.FC = () => {
     const [paymentModalState, setPaymentModalState] = useState<{ isOpen: boolean; student: Student | null }>({ isOpen: false, student: null });
     const [showStats, setShowStats] = useState(false);
     const [isSendingZalo, setIsSendingZalo] = useState(false);
+    const [activeJobId, setActiveJobId] = useState<string | null>(null);
     const [zaloModalState, setZaloModalState] = useState<{ isOpen: boolean; student: Student | null }>({ isOpen: false, student: null });
     const [zaloRefreshKey, setZaloRefreshKey] = useState(0);
     const handleZaloSent = useCallback(() => setZaloRefreshKey(k => k + 1), []);
@@ -274,6 +276,15 @@ export const UnpaidStudentsReport: React.FC = () => {
                     </button>
                 </div>
                 
+                {/* Queue Progress Panel */}
+                {activeJobId && (
+                    <QueuePanel
+                        jobId={activeJobId}
+                        onClose={() => setActiveJobId(null)}
+                        onComplete={() => {}}
+                    />
+                )}
+
                 {showStats && (
                     <div className="overflow-x-auto border rounded-lg dark:border-gray-700">
                         <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
@@ -326,7 +337,7 @@ export const UnpaidStudentsReport: React.FC = () => {
                         {(settings?.zaloOaEnabled || (settings?.zaloChannel === 'sll' && settings?.sllBaseUrl && settings?.sllApiKey && settings?.sllAccountId)) && (
                             <Button 
                                 onClick={async () => {
-                                    const selectedStudentObjs = sortedUnpaidStudents
+                                    let selectedStudentObjs = sortedUnpaidStudents
                                         .filter(s => selectedStudentIds.includes(s.id));
                                     
                                     if (selectedStudentObjs.length === 0) {
@@ -345,6 +356,7 @@ export const UnpaidStudentsReport: React.FC = () => {
                                         for (let i = 0; i < selectedStudentObjs.length; i++) {
                                             const s = selectedStudentObjs[i];
                                             const studentData: any = {
+                                                studentId: s.id,
                                                 name: s.name,
                                                 parentName: s.parentName || '',
                                                 parentPhone: s.parentPhone || s.phone || '',
@@ -385,6 +397,57 @@ export const UnpaidStudentsReport: React.FC = () => {
                                         
                                         setImageGenStudent(null);
                                         
+                                        // === DUPLICATE CHECK (Layer 1): warn if already sent today ===
+                                        const todayCheck = new Date().toISOString().substring(0, 10);
+                                        const alreadySentStudents = selectedStudentObjs.filter(s => {
+                                            const hasUnpaidRemindedToday = state.invoices.some(inv => 
+                                                inv.studentId === s.id && inv.status === 'UNPAID' &&
+                                                inv.lastReminderDate && inv.lastReminderDate.substring(0, 10) === todayCheck
+                                            );
+                                            return hasUnpaidRemindedToday;
+                                        });
+                                        if (alreadySentStudents.length > 0 && alreadySentStudents.length === selectedStudentObjs.length) {
+                                            toast.info(`Tất cả ${alreadySentStudents.length} HV đã được nhắc hôm nay. Không gửi lại.`);
+                                            return;
+                                        }
+                                        if (alreadySentStudents.length > 0) {
+                                            const freshStudentIds = new Set(selectedStudentObjs.filter(s => !alreadySentStudents.includes(s)).map(s => s.id));
+                                            const filteredStudents = studentsToSend.filter(st => freshStudentIds.has(st.studentId));
+                                            toast.info(`Bỏ qua ${alreadySentStudents.length} HV đã nhắc hôm nay. Gửi ${filteredStudents.length} HV còn lại.`);
+                                            studentsToSend.length = 0;
+                                            studentsToSend.push(...filteredStudents);
+                                            selectedStudentObjs = selectedStudentObjs.filter(s => freshStudentIds.has(s.id));
+                                            if (studentsToSend.length === 0) return;
+                                        }
+
+                                        // === QUEUE vs DIRECT: >10 HV use queue ===
+                                        if (studentsToSend.length > 10) {
+                                            setImageGenProgress('Đang xếp hàng gửi...');
+                                            const queueStudents = studentsToSend.map((st, idx) => ({
+                                                studentId: st.studentId || selectedStudentObjs[idx]?.id || '',
+                                                name: st.name,
+                                                parentName: st.parentName,
+                                                parentPhone: st.parentPhone,
+                                                amount: st.amount,
+                                                imageUrl: st.imageUrl,
+                                                invoiceId: '',
+                                                message: st.message || '',
+                                            }));
+                                            const queueResult = await queueBulkSend(queueStudents);
+                                            if (queueResult.success && queueResult.jobId) {
+                                                setActiveJobId(queueResult.jobId);
+                                                toast.success(queueResult.message || `Đã xếp hàng ${queueResult.queued} HV`);
+                                            } else if (queueResult.success && !queueResult.jobId) {
+                                                toast.info(queueResult.message);
+                                            } else {
+                                                toast.error(queueResult.error || 'Lỗi tạo hàng đợi');
+                                            }
+                                            setIsSendingZalo(false);
+                                            setImageGenProgress('');
+                                            return;
+                                        }
+
+                                        // DIRECT FLOW (<=10 HV)
                                         // Chia batch (tối đa 5 HV/batch) để tránh Vercel 60s timeout
                                         const BATCH_SIZE = 5;
                                         let totalSent = 0, totalFailed = 0, totalSkipped = 0;

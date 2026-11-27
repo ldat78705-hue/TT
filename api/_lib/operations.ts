@@ -1214,6 +1214,23 @@ export function applyOperation(
             break;
         }
 
+        // === SEND JOBS (Queue) ===
+        case 'addSendJob': {
+            if (!data.sendJobs) data.sendJobs = [];
+            data.sendJobs.unshift(payload);
+            // Keep max 50 jobs (auto-cleanup)
+            if (data.sendJobs.length > 50) data.sendJobs = data.sendJobs.slice(0, 50);
+            break;
+        }
+        case 'updateSendJob': {
+            if (!data.sendJobs) data.sendJobs = [];
+            const jobIdx = data.sendJobs.findIndex((j: any) => j.id === payload.id);
+            if (jobIdx >= 0) {
+                data.sendJobs[jobIdx] = { ...data.sendJobs[jobIdx], ...payload };
+            }
+            break;
+        }
+
         default:
             throw new Error(`Thao tác không xác định: ${op}`);
     }

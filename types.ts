@@ -319,6 +319,30 @@ export interface Room {
   description: string;
 }
 
+// ── Send Job Queue ──
+export interface SendJobResult {
+  studentId: string;
+  studentName: string;
+  phone: string;
+  invoiceId?: string;
+  status: 'sent' | 'failed' | 'skipped' | 'duplicate' | 'pending';
+  error?: string;
+  sentAt?: string;
+}
+
+export interface SendJob {
+  id: string;
+  createdAt: string;
+  createdBy: string;
+  status: 'queued' | 'processing' | 'completed' | 'partial' | 'failed';
+  totalStudents: number;
+  skippedDuplicate: number;
+  progress: { sent: number; failed: number; skipped: number; };
+  results: SendJobResult[];
+  completedAt?: string;
+  error?: string;
+}
+
 export interface AppData {
   students: Student[];
   teachers: Teacher[];
@@ -335,4 +359,5 @@ export interface AppData {
   announcements: Announcement[];
   auditLogs: AuditLog[];
   rooms: Room[];
+  sendJobs: SendJob[];
 }

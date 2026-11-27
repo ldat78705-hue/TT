@@ -423,6 +423,30 @@ export async function zaloSendOverdueReminders(students: { name: string; parentN
     }
 }
 
+// ===== Queue Bulk Send =====
+export async function queueBulkSend(students: { studentId: string; name: string; parentName?: string; parentPhone?: string; amount: number; imageUrl?: string; invoiceId?: string; message?: string }[]) {
+    const response = await fetch('/api/zalo', {
+        method: 'POST',
+        headers: getHeaders(),
+        body: JSON.stringify({ action: 'queue_bulk_send', students }),
+    });
+    return response.json();
+}
+
+export async function getQueueStatus(jobId: string) {
+    const response = await fetch('/api/zalo', {
+        method: 'POST',
+        headers: getHeaders(),
+        body: JSON.stringify({ action: 'queue_status', jobId }),
+    });
+    return response.json();
+}
+
+export async function queueRetryFailed(students: { studentId: string; name: string; parentName?: string; parentPhone?: string; amount: number; imageUrl?: string; invoiceId?: string; message?: string }[]) {
+    // Retry = same as queue_bulk_send but with only failed students
+    return queueBulkSend(students);
+}
+
 export async function uploadDebtImage(imageBase64: string, studentId: string, _studentName: string): Promise<{ success: boolean; imageUrl?: string; storagePath?: string; error?: string }> {
     const imageId = `debt_${studentId}_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
     const response = await fetch('/api/debt-image', {

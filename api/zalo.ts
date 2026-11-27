@@ -18,6 +18,7 @@ import { aggregateStudentScores, generateAutoComment, ScoreHistory } from '../ut
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getFirestore, doc, getDoc, updateDoc, setDoc } from 'firebase/firestore';
 import { authenticateServer } from './_lib/serverAuth.js';
+import { getSplitData, executeOperationInternal } from './data.js';
 import fs from 'fs';
 import path from 'path';
 
@@ -34,6 +35,10 @@ const db = getFirestore(fbApp, firebaseConfig?.firestoreDatabaseId);
 export function getCollectionName(centerId?: string): string {
     if (!centerId || centerId === '_legacy') return 'db_core_v2_secure_9a8b7c6d5e4f3g2h1';
     return `center_${centerId}`;
+}
+
+function getVietnamTime(): string {
+    return new Date(new Date().getTime() + 7 * 60 * 60 * 1000).toISOString().replace('Z', '+07:00');
 }
 
 async function getAuthPayload(req: any) {
@@ -279,6 +284,61 @@ export default async function handler(req: any, res: any) {
         return res.status(405).json({ error: 'Method not allowed' });
     }
     
+    // Special handling: queue_callback from SLL worker uses API key instead of JWT
+    const { action, ...payload } = req.body || {};
+    if (action === 'queue_callback') {
+        const cbCenterId = payload.centerId;
+        if (!cbCenterId) {
+            return res.status(400).json({ error: 'Thiếu centerId cho callback' });
+        }
+        try {
+            await authenticateServer();
+            const colName = getCollectionName(cbCenterId);
+            const settingsDoc = await getDoc(doc(db, colName, 'settings'));
+            const cbSettings = settingsDoc.exists() ? (settingsDoc.data()?.data || settingsDoc.data() || {}) : {};
+            const expectedApiKey = cbSettings.sllApiKey || '';
+            const providedKey = req.headers.authorization?.replace('Bearer ', '') || '';
+            if (!expectedApiKey || providedKey !== expectedApiKey) {
+                return res.status(401).json({ error: 'API key callback không hợp lệ' });
+            }
+            // Process callback directly
+            const cbData = await getSplitData(cbCenterId);
+            const { jobId: cbJobId, studentId: cbStudentId, invoiceId: cbInvoiceId, status: cbStatus, error: cbError } = payload;
+            if (!cbJobId || !cbStudentId) {
+                return res.status(400).json({ error: 'Thiếu jobId hoặc studentId' });
+            }
+            const job = (cbData.sendJobs || []).find((j: any) => j.id === cbJobId);
+            if (!job) {
+                return res.status(404).json({ error: 'Job không tồn tại' });
+            }
+            const resultEntry = job.results.find((r: any) => r.studentId === cbStudentId);
+            if (resultEntry) {
+                resultEntry.status = cbStatus;
+                resultEntry.error = cbError || undefined;
+                resultEntry.sentAt = cbStatus === 'sent' ? getVietnamTime() : undefined;
+            }
+            const sentCount = job.results.filter((r: any) => r.status === 'sent').length;
+            const failedCount = job.results.filter((r: any) => r.status === 'failed').length;
+            const skippedCount = job.results.filter((r: any) => r.status === 'skipped' || r.status === 'duplicate').length;
+            const doneCount = sentCount + failedCount + skippedCount;
+            job.progress = { sent: sentCount, failed: failedCount, skipped: skippedCount };
+            if (doneCount >= job.totalStudents) {
+                job.status = failedCount > 0 ? 'partial' : 'completed';
+                job.completedAt = getVietnamTime();
+            } else {
+                job.status = 'processing';
+            }
+            await executeOperationInternal({ op: 'updateSendJob', payload: job }, cbCenterId, 'sll-worker');
+            if (cbStatus === 'sent' && cbInvoiceId) {
+                await executeOperationInternal({ op: 'markInvoiceReminder', payload: { invoiceIds: [cbInvoiceId], reminderDate: getVietnamTime() } }, cbCenterId, 'sll-worker');
+            }
+            return res.status(200).json({ success: true, progress: job.progress, status: job.status });
+        } catch (error: any) {
+            console.error('Queue callback error:', error);
+            return res.status(500).json({ error: error.message || 'Lỗi callback' });
+        }
+    }
+    
     // Authenticate
     const authPayload = await getAuthPayload(req);
     if (!authPayload) {
@@ -287,13 +347,12 @@ export default async function handler(req: any, res: any) {
     
     const centerId = (authPayload as any).centerId || '_legacy';
     const userRole = (authPayload as any).role;
+    const userId = (authPayload as any).username || (authPayload as any).userId || 'system';
     
     // Only ADMIN, MANAGER, ACCOUNTANT can use Zalo features
     if (userRole !== UserRole.ADMIN && userRole !== UserRole.MANAGER && userRole !== UserRole.ACCOUNTANT) {
         return res.status(403).json({ error: 'Chỉ quản trị viên hoặc kế toán mới có thể sử dụng tính năng Zalo' });
     }
-    
-    const { action, ...payload } = req.body;
     
     try {
         await authenticateServer();
@@ -1737,6 +1796,131 @@ export default async function handler(req: any, res: any) {
                 } catch (err: any) {
                     return res.status(500).json({ error: err.message || 'Lỗi gửi bảng điểm nhóm' });
                 }
+            }
+
+            // ===== QUEUE: Create bulk send job =====
+            case 'queue_bulk_send': {
+                const { students: queueStudents, invoiceIds: queueInvIds } = payload;
+                if (!Array.isArray(queueStudents) || queueStudents.length === 0) {
+                    return res.status(400).json({ error: 'Danh sách học viên trống' });
+                }
+
+                // Load center data for duplicate check
+                const queueData = await getSplitData(centerId);
+
+                // Duplicate check (Layer 2): filter out students already reminded today
+                const todayStr = getVietnamTime().substring(0, 10);
+                const dedupedStudents: typeof queueStudents = [];
+                const duplicateStudents: string[] = [];
+
+                for (const st of queueStudents) {
+                    // Check if any of this student's unpaid invoices were reminded today
+                    const wasRemindedToday = queueData.invoices.some((inv: any) =>
+                        inv.studentId === st.studentId &&
+                        inv.status === 'UNPAID' &&
+                        inv.lastReminderDate &&
+                        inv.lastReminderDate.substring(0, 10) === todayStr
+                    );
+                    if (wasRemindedToday) {
+                        duplicateStudents.push(st.name);
+                    } else {
+                        dedupedStudents.push(st);
+                    }
+                }
+
+                if (dedupedStudents.length === 0) {
+                    return res.status(200).json({
+                        success: true,
+                        jobId: null,
+                        message: `Tất cả ${duplicateStudents.length} HV đã được nhắc hôm nay. Không cần gửi lại.`,
+                        skippedDuplicate: duplicateStudents.length,
+                        queued: 0,
+                    });
+                }
+
+                // Create job
+                const jobId = `job_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+                const jobResults = dedupedStudents.map(st => ({
+                    studentId: st.studentId,
+                    studentName: st.name,
+                    phone: st.parentPhone || '',
+                    invoiceId: st.invoiceId || '',
+                    status: 'pending' as const,
+                }));
+
+                const newJob = {
+                    id: jobId,
+                    createdAt: getVietnamTime(),
+                    createdBy: userId || 'unknown',
+                    status: 'queued' as const,
+                    totalStudents: dedupedStudents.length,
+                    skippedDuplicate: duplicateStudents.length,
+                    progress: { sent: 0, failed: 0, skipped: 0 },
+                    results: jobResults,
+                };
+
+                // Save job to Firestore
+                await executeOperationInternal({ op: 'addSendJob', payload: newJob }, centerId, userId || 'system');
+
+                // Send to SLL worker
+                if (isSLLChannel(settings)) {
+                    const { baseUrl, apiKey, accountId } = getSLLConfig(settings);
+                    const recipients = dedupedStudents.map(st => ({
+                        phone: st.parentPhone,
+                        message: st.message || `Trung tâm thông báo: Học viên ${st.name} còn nợ học phí ${(st.amount || 0).toLocaleString('vi-VN')}₫. Vui lòng đóng sớm. Xin cảm ơn!`,
+                        name: st.name,
+                        studentId: st.studentId,
+                        invoiceId: st.invoiceId || '',
+                        imageUrl: st.imageUrl || '',
+                    }));
+
+                    const callbackUrl = `https://${req.headers.host}/api/zalo`;
+                    
+                    // Fire and forget — SLL will process async and callback
+                    fetch(`${baseUrl}/api/zalo?p=ext/queue-send&account=${accountId}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
+                        body: JSON.stringify({
+                            jobId,
+                            recipients,
+                            callbackUrl,
+                            callbackApiKey: apiKey,
+                            centerId,
+                        }),
+                        signal: AbortSignal.timeout(10000), // 10s to accept job
+                    }).catch(err => {
+                        console.error(`[queue] Failed to send job ${jobId} to SLL:`, err.message);
+                    });
+                }
+
+                return res.status(200).json({
+                    success: true,
+                    jobId,
+                    queued: dedupedStudents.length,
+                    skippedDuplicate: duplicateStudents.length,
+                    duplicateNames: duplicateStudents,
+                    message: `Đã xếp hàng ${dedupedStudents.length} HV` +
+                        (duplicateStudents.length > 0 ? ` (bỏ qua ${duplicateStudents.length} HV đã nhắc hôm nay)` : ''),
+                });
+            }
+
+            // NOTE: queue_callback is handled before auth (uses SLL API key)
+
+            // ===== QUEUE: Get job status =====
+            case 'queue_status': {
+                const { jobId: statusJobId } = payload;
+                if (!statusJobId) {
+                    return res.status(400).json({ error: 'Thiếu jobId' });
+                }
+                const statusData = await getSplitData(centerId);
+                const statusJob = (statusData.sendJobs || []).find((j: any) => j.id === statusJobId);
+                if (!statusJob) {
+                    return res.status(404).json({ error: 'Job không tồn tại' });
+                }
+                return res.status(200).json({
+                    success: true,
+                    job: statusJob,
+                });
             }
 
             default:

@@ -13,11 +13,12 @@ import { TuitionFeeNoticeModal } from './TuitionFeeNoticeModal';
 import { BulkInvoiceExportModal } from './BulkInvoiceExportModal';
 import { AdvancePaymentModal } from './AdvancePaymentModal';
 import { BalanceStatementModal } from './BalanceStatementModal';
-import { recalculateAllInvoices, zaloSendOverdueReminders } from '../../services/api';
+import { recalculateAllInvoices, zaloSendOverdueReminders, queueBulkSend } from '../../services/api';
 import { ZaloSendModal } from './ZaloSendModal';
 import { uploadDebtNoticeImage, deleteDebtNoticeImage } from '../../utils/firebaseStorage';
 import { TuitionFeeNotice } from './TuitionFeeNotice';
 import { addReminderEntry, getStudentReminderLabel } from '../../utils/zaloReminderHistory';
+import { QueuePanel } from './QueuePanel';
 
 declare global {
     interface Window {
@@ -193,6 +194,7 @@ export const InvoicesTab: React.FC = () => {
     const [isRecalculating, setIsRecalculating] = useState(false);
     const [zaloModalState, setZaloModalState] = useState<{ isOpen: boolean; student: Student | null; invoice: Invoice | null }>({ isOpen: false, student: null, invoice: null });
     const [isSendingZalo, setIsSendingZalo] = useState(false);
+    const [activeJobId, setActiveJobId] = useState<string | null>(null);
     const debtImageRef = useRef<HTMLDivElement>(null);
     const [imageGenInvoice, setImageGenInvoice] = useState<Invoice | null>(null);
     const [imageGenProgress, setImageGenProgress] = useState('');
@@ -416,6 +418,7 @@ export const InvoicesTab: React.FC = () => {
                                             if (!student) continue;
                                             
                                             const studentData: any = {
+                                                studentId: student.id,
                                                 name: student.name,
                                                 parentName: student.parentName || '',
                                                 parentPhone: student.parentPhone || student.phone || '',
@@ -450,9 +453,61 @@ export const InvoicesTab: React.FC = () => {
                                             matchedInvoices.push(inv); // ✅ Giữ sync 1:1 với studentsToSend
                                         }
                                         
-                                        
                                         setImageGenInvoice(null);
                                         
+                                        // === DUPLICATE CHECK (Layer 1): warn if already sent today ===
+                                        const todayCheck = new Date().toISOString().substring(0, 10);
+                                        const alreadySentToday = matchedInvoices.filter(inv => 
+                                            inv.lastReminderDate && inv.lastReminderDate.substring(0, 10) === todayCheck
+                                        );
+                                        if (alreadySentToday.length > 0 && alreadySentToday.length === matchedInvoices.length) {
+                                            toast.info(`Tất cả ${alreadySentToday.length} HV đã được nhắc hôm nay. Không gửi lại.`);
+                                            return;
+                                        }
+                                        if (alreadySentToday.length > 0) {
+                                            const freshInvoices = matchedInvoices.filter(inv => 
+                                                !inv.lastReminderDate || inv.lastReminderDate.substring(0, 10) !== todayCheck
+                                            );
+                                            const freshStudentIds = new Set(freshInvoices.map(inv => inv.studentId));
+                                            const filteredStudents = studentsToSend.filter(st => freshStudentIds.has(st.studentId));
+                                            toast.info(`Bỏ qua ${alreadySentToday.length} HV đã nhắc hôm nay. Gửi ${filteredStudents.length} HV còn lại.`);
+                                            studentsToSend.length = 0;
+                                            studentsToSend.push(...filteredStudents);
+                                            matchedInvoices.length = 0;
+                                            matchedInvoices.push(...freshInvoices);
+                                            if (studentsToSend.length === 0) return;
+                                        }
+
+                                        // === QUEUE vs DIRECT: >10 HV use queue, <=10 use direct batch ===
+                                        if (studentsToSend.length > 10) {
+                                            // QUEUE FLOW: Fire and forget
+                                            setImageGenProgress('Đang xếp hàng gửi...');
+                                            const queueStudents = studentsToSend.map((st, idx) => ({
+                                                studentId: st.studentId || matchedInvoices[idx]?.studentId || '',
+                                                name: st.name,
+                                                parentName: st.parentName,
+                                                parentPhone: st.parentPhone,
+                                                amount: st.amount,
+                                                imageUrl: st.imageUrl,
+                                                invoiceId: matchedInvoices[idx]?.id || '',
+                                                message: st.message || '',
+                                            }));
+                                            const queueResult = await queueBulkSend(queueStudents);
+                                            if (queueResult.success && queueResult.jobId) {
+                                                setActiveJobId(queueResult.jobId);
+                                                toast.success(queueResult.message || `Đã xếp hàng ${queueResult.queued} HV`);
+                                            } else if (queueResult.success && !queueResult.jobId) {
+                                                // All duplicates
+                                                toast.info(queueResult.message);
+                                            } else {
+                                                toast.error(queueResult.error || 'Lỗi tạo hàng đợi');
+                                            }
+                                            setIsSendingZalo(false);
+                                            setImageGenProgress('');
+                                            return;
+                                        }
+                                        
+                                        // DIRECT FLOW (<=10 HV): existing batch logic
                                         // Chia batch (tối đa 5 HV/batch) để tránh Vercel 60s timeout
                                         // Server: 5 HV × (3s text + 2s img_delay + 3s img + 3s delay) ≈ 55s < 60s
                                         const BATCH_SIZE = 5;
@@ -622,6 +677,15 @@ export const InvoicesTab: React.FC = () => {
                     </select>
                 </div>
             </div>
+            
+            {/* Queue Progress Panel */}
+            {activeJobId && (
+                <QueuePanel
+                    jobId={activeJobId}
+                    onClose={() => setActiveJobId(null)}
+                    onComplete={() => {}}
+                />
+            )}
             
             <div className="hidden md:block">
                 <Table<Invoice>

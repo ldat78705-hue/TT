@@ -37,10 +37,10 @@ export function getCollectionNameFromCenterId(centerId: string) { return getColl
 const BASE_COLLECTIONS = [
     'students', 'teachers', 'staff', 'classes', 'attendance', 
     'invoices', 'progressReports', 'transactions', 'income', 
-    'expenses', 'payrolls', 'announcements', 'settings', 'auditLogs', 'rooms'
+    'expenses', 'payrolls', 'announcements', 'settings', 'auditLogs', 'rooms', 'sendJobs'
 ] as const;
 
-const NON_SHARDED = ['students', 'teachers', 'staff', 'classes', 'progressReports', 'announcements', 'settings', 'auditLogs', 'rooms'];
+const NON_SHARDED = ['students', 'teachers', 'staff', 'classes', 'progressReports', 'announcements', 'settings', 'auditLogs', 'rooms', 'sendJobs'];
 const SHARDED = ['attendance', 'invoices', 'transactions', 'income', 'expenses', 'payrolls'];
 
 function getShardKey(item: any, collectionName: string): string {
@@ -241,7 +241,7 @@ export async function getSplitData(centerId: string = '_legacy', forceRefresh = 
                 students: [], teachers: [], staff: [], classes: [], attendance: [],
                 invoices: [], progressReports: [], transactions: [], income: [],
                 expenses: [], payrolls: [], announcements: [], settings: defaultState.settings,
-                auditLogs: [], rooms: []
+                auditLogs: [], rooms: [], sendJobs: []
             };
             
             let hasData = false;
@@ -495,6 +495,7 @@ function applyParentFilter(data: any, studentId: string): any {
     filtered.payrolls = [];
     filtered.auditLogs = [];
     filtered.rooms = [];
+    filtered.sendJobs = [];
 
     return filtered;
 }
@@ -557,6 +558,7 @@ function applyTeacherFilter(data: any, teacherId: string): any {
     filtered.invoices = [];
     filtered.auditLogs = [];
     filtered.staff = [];
+    filtered.sendJobs = [];
 
     return filtered;
 }
@@ -633,6 +635,9 @@ function getAffectedCollections(opName: string): string[] | null {
         // Reminders
         markInvoiceReminder: ['invoices'],
         markGroupReminder: ['invoices'],
+        // Send Jobs
+        addSendJob: ['sendJobs'],
+        updateSendJob: ['sendJobs'],
         // Maintenance
         recalculateAllInvoices: ['invoices'],
         // CRITICAL: clearCollections only clears NON-SHARDED data now (safe behavior)
