@@ -120,6 +120,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [error, setError] = useState<string | null>(null);
   const [isInitialOffline, setIsInitialOffline] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const isSubmittingGuard = React.useRef(false);
 
   const refreshData = useCallback(async () => {
     setState(prev => ({ ...prev, loading: true }));
@@ -203,7 +204,8 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   // Helper function to handle API operations that return the full updated state
   // This replaces the manual state updates which were causing type errors
   const handleStateUpdateOperation = <T,>(apiFunc: (payload: T) => Promise<Omit<AppData, 'loading'>>, opName?: string) => async (payload: T) => {
-    if (isSubmitting) throw new Error('Đang xử lý, vui lòng đợi...');
+    if (isSubmittingGuard.current) throw new Error('Đang xử lý, vui lòng đợi...');
+    isSubmittingGuard.current = true;
     setIsSubmitting(true);
     setError(null);
     
@@ -238,6 +240,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
          setState(previousState);
          throw err;
     } finally {
+        isSubmittingGuard.current = false;
         setIsSubmitting(false);
     }
   };

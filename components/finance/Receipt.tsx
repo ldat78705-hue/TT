@@ -20,6 +20,27 @@ export const Receipt = forwardRef<HTMLDivElement, ReceiptProps>(({ transaction, 
         return classes.filter(c => c.studentIds.includes(student.id));
     }, [classes, student]);
 
+    // Calculate balance at the time of THIS transaction (not current realtime balance)
+    const balanceAtTransaction = useMemo(() => {
+        if (!student) return 0;
+        // Get all transactions for this student, sorted by date
+        const allStudentTxs = state.transactions
+            .filter(t => t.studentId === student.id)
+            .sort((a, b) => {
+                const dateCompare = a.date.localeCompare(b.date);
+                // If same date, use ID as tiebreaker for consistent ordering
+                return dateCompare !== 0 ? dateCompare : a.id.localeCompare(b.id);
+            });
+        
+        // Sum up all transactions up to and including this one
+        let runningBalance = 0;
+        for (const tx of allStudentTxs) {
+            runningBalance += tx.amount;
+            if (tx.id === transaction.id) break;
+        }
+        return runningBalance;
+    }, [student, state.transactions, transaction]);
+
     if (!student) return <div ref={ref}>Không tìm thấy học viên.</div>;
 
     const receiptDate = new Date(transaction.date);
@@ -99,7 +120,7 @@ export const Receipt = forwardRef<HTMLDivElement, ReceiptProps>(({ transaction, 
 
             {/* Balance after payment */}
             <div className="bg-gray-50 p-3 rounded-lg text-sm mb-6 border border-gray-200">
-                <p>Số dư tài khoản sau giao dịch: <span className={`font-bold ${student.balance >= 0 ? 'text-green-600' : 'text-red-600'}`}>{student.balance.toLocaleString('vi-VN')} ₫</span></p>
+                <p>Số dư tài khoản sau giao dịch: <span className={`font-bold ${balanceAtTransaction >= 0 ? 'text-green-600' : 'text-red-600'}`}>{balanceAtTransaction.toLocaleString('vi-VN')} ₫</span></p>
             </div>
 
             {/* Signatures */}

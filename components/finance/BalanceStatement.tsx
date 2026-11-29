@@ -78,6 +78,11 @@ export const BalanceStatement = forwardRef<HTMLDivElement, BalanceStatementProps
                 fee = billable * cls.fee.amount;
             } else if (cls.fee.type === FeeType.MONTHLY) {
                 fee = cls.fee.amount;
+            } else if (cls.fee.type === FeeType.PER_COURSE) {
+                // Only show PER_COURSE fee if not yet billed (check billedCourses)
+                if (!student?.billedCourses?.includes(cls.id)) {
+                    fee = cls.fee.amount;
+                }
             }
 
             // Latest session date

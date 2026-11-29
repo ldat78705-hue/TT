@@ -218,6 +218,13 @@ export const ReportsScreen: React.FC = () => {
                     const attendedSessions = attendanceCountMap.get(key) || 0;
                     provisionalTuitionFee += attendedSessions * c.fee.amount;
                 });
+            } else if (c.fee.type === FeeType.PER_COURSE) {
+                activeStudentsInClass.forEach(studentId => {
+                    const student = students.find(s => s.id === studentId);
+                    if (student && !student.billedCourses?.includes(c.id)) {
+                        provisionalTuitionFee += c.fee.amount;
+                    }
+                });
             }
         });
 
@@ -318,6 +325,16 @@ export const ReportsScreen: React.FC = () => {
                             description: `[${c.name}] ${studentName} (${attendedSessions} buổi)`,
                             date: `${startDate} -> ${endDate}`,
                             amount: attendedSessions * c.fee.amount,
+                            type: 'credit'
+                        });
+                    }
+                } else if (c.fee.type === FeeType.PER_COURSE) {
+                    const student = students.find(s => s.id === studentId);
+                    if (student && !student.billedCourses?.includes(c.id)) {
+                        items.push({
+                            description: `[${c.name}] ${studentName} (Trọn khóa)`,
+                            date: `${startDate} -> ${endDate}`,
+                            amount: c.fee.amount,
                             type: 'credit'
                         });
                     }
@@ -435,7 +452,7 @@ export const ReportsScreen: React.FC = () => {
     };
     
     const setPeriod = (type: 'this_month' | 'last_month' | 'this_year') => {
-        const now = new Date();
+        const now = new Date(getVietnamTime());
         let start, end;
         switch (type) {
             case 'this_month':

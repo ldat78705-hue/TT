@@ -1948,6 +1948,26 @@ export default async function handler(req: any, res: any) {
                 if (!statusJob) {
                     return res.status(404).json({ error: 'Job không tồn tại' });
                 }
+
+                // ✅ P4 FIX: Auto-timeout stuck jobs (queued/processing for >10 minutes)
+                if (statusJob.status === 'queued' || statusJob.status === 'processing') {
+                    const jobAge = new Date(getVietnamTime()).getTime() - new Date(statusJob.createdAt).getTime();
+                    const TEN_MINUTES = 10 * 60 * 1000;
+                    if (jobAge > TEN_MINUTES) {
+                        // Mark stuck job as failed with timeout
+                        await executeOperationInternal({
+                            op: 'updateSendJob',
+                            payload: {
+                                id: statusJob.id,
+                                status: 'failed',
+                                completedAt: getVietnamTime(),
+                            }
+                        }, centerId);
+                        statusJob.status = 'failed';
+                        statusJob.completedAt = getVietnamTime();
+                    }
+                }
+
                 return res.status(200).json({
                     success: true,
                     job: statusJob,

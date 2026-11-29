@@ -586,7 +586,7 @@ function getAffectedCollections(opName: string): string[] | null {
         deleteStaff: ['staff'],
         // Class operations
         addClass: ['classes'],
-        updateClass: ['classes', 'attendance', 'progressReports', 'announcements', 'payrolls'],
+        updateClass: ['classes', 'attendance', 'progressReports', 'announcements', 'payrolls', 'students'],
         deleteClass: ['classes', 'progressReports', 'announcements'],
         archiveClass: ['classes'],
         restoreClass: ['classes'],

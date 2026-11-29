@@ -59,11 +59,14 @@ export const DebtNotice: React.FC<DebtNoticeProps> = ({ student, transactions: _
                 if (billableCount === 0) continue;
                 
                 const [y, m] = month.split('-');
+                // ✅ BUG-2 FIX: PER_COURSE fee only shown once (first month with attendance), not every month
                 const monthFee = cls.fee.type === 'PER_SESSION' 
                     ? billableCount * cls.fee.amount 
                     : cls.fee.type === 'MONTHLY' 
                         ? cls.fee.amount 
-                        : 0;
+                        : cls.fee.type === 'PER_COURSE'
+                            ? (month === months[0] && !student.billedCourses?.includes(cls.id) ? cls.fee.amount : 0)
+                            : 0;
 
                 result.push({
                     month,
@@ -77,9 +80,17 @@ export const DebtNotice: React.FC<DebtNoticeProps> = ({ student, transactions: _
             }
         }
 
+        // Apply student discount if any
+        if (student.discountPercentage && student.discountPercentage > 0) {
+            result.forEach(item => {
+                const discountAmount = Math.round(item.total * (student.discountPercentage! / 100));
+                item.total = item.total - discountAmount;
+            });
+        }
+
         // Sort by month descending (newest first)
         return result.sort((a, b) => b.month.localeCompare(a.month));
-    }, [attendance, student.id, studentClasses]);
+    }, [attendance, student.id, studentClasses, student.discountPercentage, student.billedCourses]);
 
     const [qrCodeUrl, setQrCodeUrl] = useState<string | null>(null);
     useEffect(() => {
@@ -167,6 +178,11 @@ export const DebtNotice: React.FC<DebtNoticeProps> = ({ student, transactions: _
                                             </span>
                                         )}
                                         {item.feeType === 'MONTHLY' && item.total > 0 && (
+                                            <span style={{ fontWeight: 700, whiteSpace: 'nowrap', marginLeft: '8px' }}>
+                                                {formatCurrency(item.total)}
+                                            </span>
+                                        )}
+                                        {item.feeType === 'PER_COURSE' && item.total > 0 && (
                                             <span style={{ fontWeight: 700, whiteSpace: 'nowrap', marginLeft: '8px' }}>
                                                 {formatCurrency(item.total)}
                                             </span>

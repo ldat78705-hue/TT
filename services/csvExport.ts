@@ -16,7 +16,7 @@ function convertToCSV<T extends object>(data: T[], columns: Record<keyof T, stri
 
     for (const row of data) {
         const values = keys.map(key => {
-            const escaped = ('' + row[key]).replace(/"/g, '\\"');
+            const escaped = ('' + row[key]).replace(/"/g, '""');
             return `"${escaped}"`;
         });
         csvRows.push(values.join(','));
