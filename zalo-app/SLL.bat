@@ -1,10 +1,10 @@
 @echo off
 setlocal EnableDelayedExpansion
-title SLL - So Lien Lac v2.4.0
+title SLL - So Lien Lac v2.4.1
 color 0A
 echo.
 echo  ========================================
-echo    SLL - So Lien Lac v2.4.0
+echo    SLL - So Lien Lac v2.4.1
 echo    Build: 2026-11-28
 echo    sll.lienchau.edu.vn
 echo  ========================================
@@ -12,11 +12,12 @@ echo.
 
 cd /d "%~dp0"
 
-:: == Trim log file if > 1MB ==
+:: == Trim log file if > 5MB ==
 for %%F in (server.log) do (
     if exist "%%F" (
-        if %%~zF GTR 1048576 (
+        if %%~zF GTR 5242880 (
             echo  [*] Dang don dep log cu...
+            copy /Y server.log server.log.bak >nul 2>&1
             del /Q server.log >nul 2>&1
         )
     )

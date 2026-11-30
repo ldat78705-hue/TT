@@ -688,7 +688,9 @@ export async function POST(request) {
                     cbSuccess = true;
                     console.log(`[queue] Callback OK for ${r.name}: ${cbResponse.status}`);
                   } else {
-                    console.warn(`[queue] Callback HTTP ${cbResponse.status} for ${r.name} (attempt ${cbAttempt + 1})`);
+                    let cbBody = "";
+                    try { cbBody = await cbResponse.text(); } catch (_) {}
+                    console.warn(`[queue] Callback HTTP ${cbResponse.status} for ${r.name} (attempt ${cbAttempt + 1}): ${cbBody.substring(0, 300)}`);
                   }
                 } catch (cbErr) {
                   console.error(`[queue] Callback failed for ${r.name} (attempt ${cbAttempt + 1}):`, cbErr.message);

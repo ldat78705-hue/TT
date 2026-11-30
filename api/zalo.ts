@@ -16,7 +16,7 @@ import { verifyToken } from './_lib/jwt.js';
 import { UserRole } from '../types.js';
 import { aggregateStudentScores, generateAutoComment, ScoreHistory } from '../utils/autoComment.js';
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore, doc, getDoc, updateDoc, setDoc } from 'firebase/firestore';
+import { getFirestore, doc, getDoc, updateDoc, setDoc, runTransaction } from 'firebase/firestore';
 import { authenticateServer } from './_lib/serverAuth.js';
 import { getSplitData, executeOperationInternal } from './data.js';
 import fs from 'fs';
@@ -307,25 +307,62 @@ export default async function handler(req: any, res: any) {
                 return res.status(400).json({ error: 'Thiếu jobId hoặc studentId' });
             }
 
-            // ✅ Update job progress atomically
+            // ✅ FIX CRITICAL: Use Firestore transaction for atomic sendJobs update
+            // (In-memory lock does NOT work on Vercel serverless — each request may run on different instance)
+            let cbStudentResult: any = null;
+            let cbLogType: 'tuition' | 'overdue' = 'overdue';
             try {
-                await executeOperationInternal({
-                    op: 'queueCallbackUpdate',
-                    payload: {
-                        jobId: cbJobId,
-                        studentId: cbStudentId,
-                        invoiceId: cbInvoiceId,
-                        status: cbStatus,
-                        error: cbError,
-                        centerId: cbCenterId,
+                const sendJobsDocRef = doc(db, colName, 'sendJobs');
+                const syncDocRef = doc(db, colName, '_sync');
+                await runTransaction(db, async (transaction) => {
+                    const sendJobsDoc = await transaction.get(sendJobsDocRef);
+                    const sendJobsData = sendJobsDoc.exists() ? (sendJobsDoc.data()?.data || []) : [];
+                    
+                    const cbJob = sendJobsData.find((j: any) => j.id === cbJobId);
+                    if (!cbJob) return; // Job not found — skip silently
+
+                    cbLogType = cbJob.messageType === 'tuition' ? 'tuition' : 'overdue';
+
+                    const cbResult = cbJob.results?.find((r: any) => r.studentId === cbStudentId);
+                    if (!cbResult) return; // Student not in job
+
+                    // Idempotency guard — don't re-process already processed results
+                    if (cbResult.status !== 'pending') return;
+
+                    // Update result
+                    cbResult.status = cbStatus;
+                    cbResult.error = cbError || undefined;
+                    cbResult.sentAt = cbStatus === 'sent' ? getVietnamTime() : undefined;
+
+                    // Recount progress (atomic, inside transaction, on fresh data)
+                    const sentC = cbJob.results.filter((r: any) => r.status === 'sent').length;
+                    const failedC = cbJob.results.filter((r: any) => r.status === 'failed').length;
+                    const skippedC = cbJob.results.filter((r: any) => r.status === 'skipped' || r.status === 'duplicate').length;
+                    const doneC = sentC + failedC + skippedC;
+
+                    cbJob.progress = { sent: sentC, failed: failedC, skipped: skippedC };
+
+                    if (doneC >= cbJob.totalStudents) {
+                        cbJob.status = failedC > 0 ? 'partial' : 'completed';
+                        cbJob.completedAt = getVietnamTime();
+                    } else {
+                        cbJob.status = 'processing';
                     }
-                }, cbCenterId);
+
+                    // Save student result for message log (outside transaction)
+                    cbStudentResult = { ...cbResult, studentName: cbResult.studentName, parentName: cbResult.parentName, phone: cbResult.phone, message: cbResult.message, className: cbResult.className, amount: cbResult.amount };
+
+                    transaction.set(sendJobsDocRef, { data: sendJobsData });
+                    // ✅ Update _sync to invalidate all caches (Vercel instances)
+                    transaction.set(syncDocRef, { syncId: `${Date.now()}_cb_${cbStudentId}`, lastUpdatedAt: Date.now() });
+                });
+                console.log(`Queue callback OK: ${cbStudentId} → ${cbStatus}`);
             } catch (updateErr: any) {
-                console.error(`Queue callback update error for ${cbStudentId}:`, updateErr?.message || updateErr);
-                // Continue — don't fail the whole callback just because progress update failed
+                console.error(`Queue callback transaction error for ${cbStudentId}:`, updateErr?.message || updateErr);
+                // Continue — don't fail the whole callback
             }
 
-            // Mark invoice reminder separately
+            // Mark invoice reminder separately (outside transaction to avoid conflicts)
             if (cbStatus === 'sent' && cbInvoiceId) {
                 try {
                     await executeOperationInternal({
@@ -339,10 +376,6 @@ export default async function handler(req: any, res: any) {
 
             // ✅ Save message log entry for queue callback
             try {
-                const cbData = await getSplitData(cbCenterId);
-                const cbJob = (cbData.sendJobs || []).find((j: any) => j.id === cbJobId);
-                const cbStudentResult = cbJob?.results?.find((r: any) => r.studentId === cbStudentId);
-                const cbLogType: 'tuition' | 'overdue' = cbJob?.messageType === 'tuition' ? 'tuition' : 'overdue';
                 if (cbStudentResult) {
                     await saveMessageLog(colName, [{
                         id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
@@ -2027,7 +2060,8 @@ export default async function handler(req: any, res: any) {
                 if (!statusJobId) {
                     return res.status(400).json({ error: 'Thiếu jobId' });
                 }
-                const statusData = await getSplitData(centerId);
+                // ✅ FIX: Force fresh read from Firestore (callback updates bypass in-memory cache)
+                const statusData = await getSplitData(centerId, true);
                 const statusJob = (statusData.sendJobs || []).find((j: any) => j.id === statusJobId);
                 if (!statusJob) {
                     return res.status(404).json({ error: 'Job không tồn tại' });
