@@ -1,0 +1,17 @@
+{
+  "name": "zalo-app",
+  "version": "2.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -p 3001",
+    "build": "next build",
+    "start": "next start -p 3001"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.0.3",
+    "next": "16.2.12",
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "zca-js": "^2.1.2"
+  }
+}

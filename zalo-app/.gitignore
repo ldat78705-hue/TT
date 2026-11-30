@@ -1,0 +1,69 @@
+﻿# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+
+# testing
+/coverage
+
+# next.js
+/.next/
+/out/
+
+# production
+/build
+
+# misc
+.DS_Store
+*.pem
+desktop.ini
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# env files (can opt-in for committing if needed)
+.env*
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+
+# SLL-specific
+/queue-jobs/
+/credentials/
+*.db
+*.db-shm
+*.db-wal
+/backups/
+/.next-new/
+accounts.json
+
+# Old nested src duplicate
+/src/src/
+/src/package.json
+/src/package-lock.json
+/src/next.config.mjs
+/src/jsconfig.json
+/src/README.md
+/src/AGENTS.md
+/src/CLAUDE.md
+/src/accounts.json
+/src/SLL.bat
+/src/setup-android.sh
+/src/setup-tunnel.bat
+/src/start*.bat
+/src/termux-boot.sh
+/src/test.mjs

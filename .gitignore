@@ -10,3 +10,15 @@ EduCenterPro_FULL_Backup_*.json
 firebase_current_*.json
 restore-from-backup.cjs
 scripts/
+# SLL subdirectory managed items
+zalo-app/node_modules/
+zalo-app/.next/
+zalo-app/.env*
+zalo-app/*.db
+zalo-app/*.db-shm
+zalo-app/*.db-wal
+zalo-app/queue-jobs/
+zalo-app/credentials/
+zalo-app/backups/
+zalo-app/accounts.json
+desktop.ini
