@@ -1,10 +1,10 @@
 @echo off
 setlocal EnableDelayedExpansion
-title SLL - So Lien Lac v2.3.0
+title SLL - So Lien Lac v2.4.0
 color 0A
 echo.
 echo  ========================================
-echo    SLL - So Lien Lac v2.3.0
+echo    SLL - So Lien Lac v2.4.0
 echo    Build: 2026-11-28
 echo    sll.lienchau.edu.vn
 echo  ========================================
