@@ -311,10 +311,10 @@ export default async function handler(req: any, res: any) {
             // (In-memory lock does NOT work on Vercel serverless — each request may run on different instance)
             let cbStudentResult: any = null;
             let cbLogType: 'tuition' | 'overdue' = 'overdue';
+            let txDebug = 'init';
             try {
                 const sendJobsDocRef = doc(db, colName, 'sendJobs');
                 const syncDocRef = doc(db, colName, '_sync');
-                let txDebug = '';
                 await runTransaction(db, async (transaction) => {
                     const sendJobsDoc = await transaction.get(sendJobsDocRef);
                     if (!sendJobsDoc.exists()) {
@@ -335,7 +335,7 @@ export default async function handler(req: any, res: any) {
 
                     const cbResult = cbJob.results?.find((r: any) => r.studentId === cbStudentId);
                     if (!cbResult) {
-                        txDebug += `, student ${cbStudentId} NOT IN results`;
+                        txDebug += `, student ${cbStudentId} NOT IN results[${cbJob.results?.length || 0}]`;
                         return;
                     }
 
@@ -376,6 +376,7 @@ export default async function handler(req: any, res: any) {
                 });
                 console.log(`Queue callback TX: ${cbStudentId} → ${cbStatus} | ${txDebug}`);
             } catch (updateErr: any) {
+                txDebug = `TX_ERROR: ${updateErr?.message || updateErr}`;
                 console.error(`Queue callback transaction error for ${cbStudentId}:`, updateErr?.message || updateErr);
                 // Continue — don't fail the whole callback
             }
@@ -413,7 +414,7 @@ export default async function handler(req: any, res: any) {
                 console.error('Failed to save queue callback log:', logErr);
             }
 
-            return res.status(200).json({ success: true, v: '2.4.2-directRead' });
+            return res.status(200).json({ success: true, v: '2.4.3-debug', tx: txDebug });
         } catch (error: any) {
             console.error('Queue callback FATAL error:', error?.message || error, error?.stack);
             return res.status(500).json({ error: error.message || 'Lỗi callback' });
@@ -2084,28 +2085,32 @@ export default async function handler(req: any, res: any) {
                     const sendJobsRef = doc(db, colName, 'sendJobs');
                     const sendJobsSnap = await getDocFromServer(sendJobsRef);
                     if (!sendJobsSnap.exists()) {
-                        return res.status(404).json({ error: 'Job không tồn tại' });
+                        return res.status(404).json({ error: 'Job không tồn tại', debug: 'sendJobs doc NOT EXISTS' });
                     }
                     const allJobs = sendJobsSnap.data()?.data || [];
                     const statusJob = allJobs.find((j: any) => j.id === statusJobId);
                     if (!statusJob) {
-                        return res.status(404).json({ error: 'Job không tồn tại' });
+                        return res.status(404).json({ error: 'Job không tồn tại', debug: `job not in ${allJobs.length} jobs: [${allJobs.map((j:any)=>j.id).join(',')}]` });
                     }
+                    console.log(`Queue status: ${statusJobId} progress=${JSON.stringify(statusJob.progress)} status=${statusJob.status} (directRead)`);
                     return res.status(200).json({
                         success: true,
                         job: statusJob,
+                        _readMethod: 'directServer',
                     });
                 } catch (statusErr: any) {
-                    console.error('Queue status read error:', statusErr?.message);
+                    console.error('Queue status directRead error (falling back to getSplitData):', statusErr?.message);
                     // Fallback: try getSplitData
                     const statusData = await getSplitData(centerId, true);
                     const statusJob = (statusData.sendJobs || []).find((j: any) => j.id === statusJobId);
                     if (!statusJob) {
                         return res.status(404).json({ error: 'Job không tồn tại' });
                     }
+                    console.log(`Queue status FALLBACK: ${statusJobId} progress=${JSON.stringify(statusJob.progress)} status=${statusJob.status}`);
                     return res.status(200).json({
                         success: true,
                         job: statusJob,
+                        _readMethod: 'fallbackSplitData',
                     });
                 }
             }
