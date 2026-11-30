@@ -119,7 +119,7 @@ export function QueuePanel({ jobId, onClose, onComplete, onRetry, messageType }:
       {/* Header */}
       <div className="flex items-center justify-between mb-3">
         <h4 className="font-semibold text-slate-800 dark:text-slate-200">
-          {isActive ? '📤 Đang gửi nhắc nợ...' : isDone && progress.failed === 0 ? '✅ Hoàn thành!' : isDone ? '⚠️ Hoàn thành (có lỗi)' : '⏳ Đang xếp hàng...'}
+          {isActive ? `📤 Đang gửi ${messageType === 'tuition' ? 'học phí' : 'nhắc nợ'}...` : isDone && progress.failed === 0 ? '✅ Hoàn thành!' : isDone ? '⚠️ Hoàn thành (có lỗi)' : '⏳ Đang xếp hàng...'}
         </h4>
         {isDone && (
           <button onClick={onClose} className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 text-lg">✕</button>

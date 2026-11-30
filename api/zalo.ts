@@ -16,7 +16,7 @@ import { verifyToken } from './_lib/jwt.js';
 import { UserRole } from '../types.js';
 import { aggregateStudentScores, generateAutoComment, ScoreHistory } from '../utils/autoComment.js';
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore, doc, getDoc, updateDoc, setDoc, runTransaction } from 'firebase/firestore';
+import { getFirestore, doc, getDoc, updateDoc, setDoc, runTransaction, getDocFromServer } from 'firebase/firestore';
 import { authenticateServer } from './_lib/serverAuth.js';
 import { getSplitData, executeOperationInternal } from './data.js';
 import fs from 'fs';
@@ -413,7 +413,7 @@ export default async function handler(req: any, res: any) {
                 console.error('Failed to save queue callback log:', logErr);
             }
 
-            return res.status(200).json({ success: true, v: '2.4.1-tx' });
+            return res.status(200).json({ success: true, v: '2.4.2-directRead' });
         } catch (error: any) {
             console.error('Queue callback FATAL error:', error?.message || error, error?.stack);
             return res.status(500).json({ error: error.message || 'Lỗi callback' });
@@ -2078,16 +2078,36 @@ export default async function handler(req: any, res: any) {
                 if (!statusJobId) {
                     return res.status(400).json({ error: 'Thiếu jobId' });
                 }
-                // ✅ FIX: Force fresh read from Firestore (callback updates bypass in-memory cache)
-                const statusData = await getSplitData(centerId, true);
-                const statusJob = (statusData.sendJobs || []).find((j: any) => j.id === statusJobId);
-                if (!statusJob) {
-                    return res.status(404).json({ error: 'Job không tồn tại' });
+                // ✅ FIX CRITICAL: Read sendJobs doc DIRECTLY from Firestore server
+                // (getSplitData reads entire collection which may return stale cache on Vercel)
+                try {
+                    const sendJobsRef = doc(db, colName, 'sendJobs');
+                    const sendJobsSnap = await getDocFromServer(sendJobsRef);
+                    if (!sendJobsSnap.exists()) {
+                        return res.status(404).json({ error: 'Job không tồn tại' });
+                    }
+                    const allJobs = sendJobsSnap.data()?.data || [];
+                    const statusJob = allJobs.find((j: any) => j.id === statusJobId);
+                    if (!statusJob) {
+                        return res.status(404).json({ error: 'Job không tồn tại' });
+                    }
+                    return res.status(200).json({
+                        success: true,
+                        job: statusJob,
+                    });
+                } catch (statusErr: any) {
+                    console.error('Queue status read error:', statusErr?.message);
+                    // Fallback: try getSplitData
+                    const statusData = await getSplitData(centerId, true);
+                    const statusJob = (statusData.sendJobs || []).find((j: any) => j.id === statusJobId);
+                    if (!statusJob) {
+                        return res.status(404).json({ error: 'Job không tồn tại' });
+                    }
+                    return res.status(200).json({
+                        success: true,
+                        job: statusJob,
+                    });
                 }
-                return res.status(200).json({
-                    success: true,
-                    job: statusJob,
-                });
             }
 
             default:
