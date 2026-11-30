@@ -329,6 +329,30 @@ export default async function handler(req: any, res: any) {
                 }, cbCenterId);
             }
 
+            // ✅ FIX Q5: Save message log entry for queue callback
+            try {
+                const cbData = await getSplitData(cbCenterId);
+                const cbJob = (cbData.sendJobs || []).find((j: any) => j.id === cbJobId);
+                const cbStudentResult = cbJob?.results?.find((r: any) => r.studentId === cbStudentId);
+                if (cbStudentResult) {
+                    await saveMessageLog(colName, [{
+                        id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
+                        timestamp: Date.now(),
+                        type: 'overdue' as const,
+                        channel: 'sll' as 'sll' | 'oa',
+                        studentName: cbStudentResult.studentName || '',
+                        parentName: cbStudentResult.parentName || '',
+                        phone: cbStudentResult.phone || '',
+                        message: cbStudentResult.message || `[Nhắc công nợ] ${cbStudentResult.studentName}: ${cbStudentResult.amount ? Math.abs(cbStudentResult.amount).toLocaleString('vi-VN') + 'đ' : ''}`,
+                        status: cbStatus === 'sent' ? 'sent' : 'failed',
+                        reason: cbStatus === 'sent' ? 'Đã gửi qua SLL (queue)' : (cbError || 'Lỗi SLL'),
+                        className: cbStudentResult.className || '',
+                    }]);
+                }
+            } catch (logErr) {
+                console.error('Failed to save queue callback log:', logErr);
+            }
+
             return res.status(200).json({ success: true });
         } catch (error: any) {
             console.error('Queue callback error:', error);
@@ -890,6 +914,7 @@ export default async function handler(req: any, res: any) {
                             results.push({ studentName: student.name, parentName: student.parentName || '', parentPhone: phone, phone: phone, amount: student.amount, className: student.className || '', status: 'skipped', reason: 'Chưa có SĐT phụ huynh' });
                             continue;
                         }
+                        let finalMessage = ''; // ✅ Declare outside try for catch access
                         try {
                             // Calculate deadline based on source
                             const dDay = settings.tuitionDeadlineDay || 10;
@@ -915,7 +940,7 @@ export default async function handler(req: any, res: any) {
                                 date: new Date().toLocaleDateString('vi-VN'),
                             });
                             // Auto-append deadline & bank info if template didn't include them
-                            let finalMessage = message;
+                            finalMessage = message;
                             if (!template.includes('{deadline}') && deadline) {
                                 finalMessage += `\nHạn đóng: trước ngày ${deadline}.`;
                             }
@@ -948,12 +973,12 @@ export default async function handler(req: any, res: any) {
                             }
                             
                             if (sendResult.ok) {
-                                results.push({ studentName: student.name, parentName: student.parentName || '', parentPhone: phone, phone: phone, amount: student.amount, className: student.className || '', status: 'sent', reason: student.imageUrl ? 'Đã gửi qua SLL (kèm ảnh)' : 'Đã gửi qua SLL' });
+                                results.push({ studentName: student.name, parentName: student.parentName || '', parentPhone: phone, phone: phone, amount: student.amount, className: student.className || '', status: 'sent', reason: student.imageUrl ? 'Đã gửi qua SLL (kèm ảnh)' : 'Đã gửi qua SLL', finalMessage });
                             } else {
-                                results.push({ studentName: student.name, parentName: student.parentName || '', parentPhone: phone, phone: phone, amount: student.amount, className: student.className || '', status: 'failed', reason: sendResult.error || 'Lỗi SLL' });
+                                results.push({ studentName: student.name, parentName: student.parentName || '', parentPhone: phone, phone: phone, amount: student.amount, className: student.className || '', status: 'failed', reason: sendResult.error || 'Lỗi SLL', finalMessage });
                             }
                         } catch (err: any) {
-                            results.push({ studentName: student.name, parentName: student.parentName || '', parentPhone: phone, phone: phone, amount: student.amount, className: student.className || '', status: 'failed', reason: err.message });
+                            results.push({ studentName: student.name, parentName: student.parentName || '', parentPhone: phone, phone: phone, amount: student.amount, className: student.className || '', status: 'failed', reason: err.message, finalMessage });
                         }
                         // Delay giữa mỗi HV: 3s (tránh rate limit, nhưng phải fit trong 60s Vercel)
                         if (si < overdueStudents.length - 1) {
@@ -971,6 +996,7 @@ export default async function handler(req: any, res: any) {
                             results.push({ studentName: student.name, parentName: student.parentName || '', parentPhone: student.parentPhone || student.phone || '', phone: student.parentPhone || student.phone || '', amount: student.amount, className: student.className || '', status: 'skipped', reason: 'Chưa liên kết Zalo' });
                             continue;
                         }
+                        let finalMessage = ''; // ✅ Declare outside try for catch access
                         try {
                             // Calculate deadline for OA path
                             const dDay = settings.tuitionDeadlineDay || 10;
@@ -997,7 +1023,7 @@ export default async function handler(req: any, res: any) {
                                 className: student.className || '',
                                 date: new Date().toLocaleDateString('vi-VN'),
                             });
-                            let finalMessage = message;
+                            finalMessage = message;
                             if (!template.includes('{deadline}') && deadline) {
                                 finalMessage += `\nHạn đóng: trước ngày ${deadline}.`;
                             }
@@ -1006,12 +1032,12 @@ export default async function handler(req: any, res: any) {
                             }
                             const sendResult = await sendZaloMessage(accessToken, student.zaloUserId, finalMessage);
                             if (sendResult.error) {
-                                results.push({ studentName: student.name, parentName: student.parentName || '', parentPhone: student.parentPhone || student.phone || '', phone: student.parentPhone || student.phone || '', amount: student.amount, className: student.className || '', status: 'failed', reason: sendResult.message || `Code: ${sendResult.error}` });
+                                results.push({ studentName: student.name, parentName: student.parentName || '', parentPhone: student.parentPhone || student.phone || '', phone: student.parentPhone || student.phone || '', amount: student.amount, className: student.className || '', status: 'failed', reason: sendResult.message || `Code: ${sendResult.error}`, finalMessage });
                             } else {
-                                results.push({ studentName: student.name, parentName: student.parentName || '', parentPhone: student.parentPhone || student.phone || '', phone: student.parentPhone || student.phone || '', amount: student.amount, className: student.className || '', status: 'sent', reason: 'Đã gửi qua Zalo OA' });
+                                results.push({ studentName: student.name, parentName: student.parentName || '', parentPhone: student.parentPhone || student.phone || '', phone: student.parentPhone || student.phone || '', amount: student.amount, className: student.className || '', status: 'sent', reason: 'Đã gửi qua Zalo OA', finalMessage });
                             }
                         } catch (err: any) {
-                            results.push({ studentName: student.name, parentName: student.parentName || '', parentPhone: student.parentPhone || student.phone || '', phone: student.parentPhone || student.phone || '', amount: student.amount, className: student.className || '', status: 'failed', reason: err.message });
+                            results.push({ studentName: student.name, parentName: student.parentName || '', parentPhone: student.parentPhone || student.phone || '', phone: student.parentPhone || student.phone || '', amount: student.amount, className: student.className || '', status: 'failed', reason: err.message, finalMessage });
                         }
                     }
                 }
@@ -1021,6 +1047,7 @@ export default async function handler(req: any, res: any) {
                 const skipped = results.filter(r => r.status === 'skipped').length;
                 
                 // Save message logs
+                // ✅ FIX Q4: Store finalMessage (actual message sent) instead of summary
                 const overdueLogEntries: MessageLogEntry[] = results.filter(r => r.status !== 'skipped').map((r: any, i: number) => ({
                     id: `msg_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 8)}`,
                     timestamp: Date.now(),
@@ -1029,7 +1056,7 @@ export default async function handler(req: any, res: any) {
                     studentName: r.studentName || '',
                     parentName: r.parentName || '',
                     phone: r.parentPhone || r.phone || '',
-                    message: `[Nhắc công nợ] ${r.studentName}: ${r.amount ? Math.abs(r.amount).toLocaleString('vi-VN') + 'đ' : ''}`,
+                    message: r.finalMessage || `[Nhắc công nợ] ${r.studentName}: ${r.amount ? Math.abs(r.amount).toLocaleString('vi-VN') + 'đ' : ''}`,
                     status: r.status,
                     reason: r.reason,
                     className: r.className || '',
@@ -1837,12 +1864,56 @@ export default async function handler(req: any, res: any) {
 
                 // Create job
                 const jobId = `job_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-                const jobResults = dedupedStudents.map(st => ({
+                // ✅ FIX Q1: Use template for queue flow (same as send_overdue_reminders)
+                const qTemplate = settings.messageTemplates?.tuitionReminder || settings.zaloTuitionTemplate || 
+                    'Anh/Chị phụ huynh con {studentName} thân mến,\n{centerName} xin gửi thông tin học phí của con {studentName}: {amount}.\nThời hạn đóng: trước ngày {deadline}.\nAnh/Chị vui lòng sắp xếp đóng học phí đúng hạn giúp ạ.{bankInfo}\nMọi thắc mắc xin liên hệ trung tâm.\nTrân trọng cảm ơn!';
+                
+                const qBankInfo = settings.bankAccountNumber 
+                    ? `\nThông tin CK: ${settings.bankAccountNumber} - ${settings.bankAccountHolder || ''} - ${settings.bankName || ''}` 
+                    : '';
+                const qDeadlineDay = settings.tuitionDeadlineDay || 10;
+
+                // Build processed messages for each student
+                const processedStudents = dedupedStudents.map(st => {
+                    let deadline: string;
+                    if (st.invoiceMonth) {
+                        const [invYear, invMonth] = st.invoiceMonth.split('-').map(Number);
+                        const deadlineDate = new Date(invYear, invMonth, qDeadlineDay);
+                        deadline = `${String(qDeadlineDay).padStart(2, '0')}/${String(deadlineDate.getMonth() + 1).padStart(2, '0')}/${deadlineDate.getFullYear()}`;
+                    } else {
+                        const now = new Date();
+                        const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, qDeadlineDay);
+                        deadline = `${String(qDeadlineDay).padStart(2, '0')}/${String(nextMonth.getMonth() + 1).padStart(2, '0')}/${nextMonth.getFullYear()}`;
+                    }
+                    const msg = processTemplate(qTemplate, {
+                        parentName: st.parentName || 'Phụ huynh',
+                        studentName: st.name || '',
+                        amount: typeof st.amount === 'number' ? Math.abs(st.amount).toLocaleString('vi-VN') + 'đ' : (st.amount || ''),
+                        centerName: settings.name || 'Trung tâm',
+                        bankInfo: qBankInfo,
+                        deadline,
+                        className: st.className || '',
+                        date: new Date().toLocaleDateString('vi-VN'),
+                    });
+                    let finalMessage = msg;
+                    if (!qTemplate.includes('{deadline}') && deadline) {
+                        finalMessage += `\nHạn đóng: trước ngày ${deadline}.`;
+                    }
+                    if (!qTemplate.includes('{bankInfo}') && qBankInfo) {
+                        finalMessage += qBankInfo;
+                    }
+                    return { ...st, processedMessage: finalMessage };
+                });
+
+                const jobResults = processedStudents.map(st => ({
                     studentId: st.studentId,
                     studentName: st.name,
+                    parentName: st.parentName || '', // ✅ FIX Q2: Store parentName for log
                     phone: st.parentPhone || '',
                     invoiceId: st.invoiceId || '',
-                    amount: st.amount || 0, // ✅ FIX M4: Store for retry
+                    amount: st.amount || 0,
+                    message: st.processedMessage, // ✅ FIX Q3: Store full message for log & retry
+                    className: st.className || '', // ✅ Store className for log
                     status: 'pending' as const,
                 }));
 
@@ -1851,7 +1922,7 @@ export default async function handler(req: any, res: any) {
                     createdAt: getVietnamTime(),
                     createdBy: userId || 'unknown',
                     status: 'queued' as const,
-                    totalStudents: dedupedStudents.length,
+                    totalStudents: processedStudents.length,
                     skippedDuplicate: duplicateStudents.length,
                     progress: { sent: 0, failed: 0, skipped: 0 },
                     results: jobResults,
@@ -1871,9 +1942,9 @@ export default async function handler(req: any, res: any) {
                 // Send to SLL worker
                 if (isSLLChannel(settings)) {
                     const { baseUrl, apiKey, accountId } = getSLLConfig(settings);
-                    const recipients = dedupedStudents.map(st => ({
+                    const recipients = processedStudents.map(st => ({
                         phone: st.parentPhone,
-                        message: st.message || `Trung tâm thông báo: Học viên ${st.name} còn nợ học phí ${(st.amount || 0).toLocaleString('vi-VN')}₫. Vui lòng đóng sớm. Xin cảm ơn!`,
+                        message: st.processedMessage, // ✅ FIX Q1: Use full template message
                         name: st.name,
                         studentId: st.studentId,
                         invoiceId: st.invoiceId || '',

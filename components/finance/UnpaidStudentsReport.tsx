@@ -433,6 +433,8 @@ export const UnpaidStudentsReport: React.FC = () => {
                                                 amount: st.amount,
                                                 imageUrl: st.imageUrl,
                                                 invoiceId: '',
+                                                invoiceMonth: st.invoiceMonth || '', // ✅ FIX Q6: Pass invoiceMonth for template deadline
+                                                className: st.className || '', // ✅ FIX Q6: Pass className for log
                                                 message: st.message || '',
                                             }));
                                             const queueResult = await queueBulkSend(queueStudents);

@@ -492,6 +492,8 @@ export const InvoicesTab: React.FC = () => {
                                                 amount: st.amount,
                                                 imageUrl: st.imageUrl,
                                                 invoiceId: matchedInvoices[idx]?.id || '',
+                                                invoiceMonth: st.invoiceMonth || matchedInvoices[idx]?.month || '', // ✅ FIX Q6: Pass invoiceMonth for template deadline
+                                                className: st.className || '', // ✅ FIX Q6: Pass className for log
                                                 message: st.message || '',
                                             }));
                                             const queueResult = await queueBulkSend(queueStudents);
