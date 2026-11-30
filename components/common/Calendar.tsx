@@ -65,9 +65,7 @@ export const Calendar: React.FC<CalendarProps> = ({ displayDate, onMonthChange, 
         today.setHours(0,0,0,0);
 
         // Loop until we have filled at least 5 rows and have passed the end of the month
-        // Safety limit: max 6 rows (42 days) to prevent infinite loop on edge cases
-        const MAX_ROWS = 6;
-        while ((day <= monthEnd || (rows.length < 5 && day.getMonth() === monthStart.getMonth()) || rows.length < 5) && rows.length < MAX_ROWS) {
+        while (day <= monthEnd || (rows.length < 5 && day.getMonth() === monthStart.getMonth()) || rows.length < 5) {
              const days = [];
              for (let i = 0; i < 7; i++) {
                 const cloneDay = new Date(day);

@@ -306,7 +306,7 @@ export const DashboardCharts: React.FC<Props> = ({ transactions, income, expense
                     if (total === 0) return <p className="text-center text-gray-400 text-sm py-8">📭 Chưa có hóa đơn</p>;
                     const paidPct = Math.round((allUnpaid.paidAmount / total) * 100);
                     const unpaidPct = Math.round((allUnpaid.currentUnpaidAmount / total) * 100);
-                    const overduePct = Math.max(0, 100 - paidPct - unpaidPct);
+                    const overduePct = 100 - paidPct - unpaidPct;
                     // SVG donut
                     const radius = 70, cx = 90, cy = 90, circumference = 2 * Math.PI * radius;
                     const paidDash = (paidPct / 100) * circumference;

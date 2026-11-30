@@ -1143,15 +1143,7 @@ export const StudentsScreen: React.FC = () => {
                                             key={f.userId}
                                             onClick={async () => {
                                                 try {
-                                                    // ✅ BUG-1 FIX: Pass correct format for updateStudent (originalId + updatedStudent + classIds)
-                                                    const currentClassIds = state.classes
-                                                        .filter(c => c.studentIds.includes(zaloLinkStudent.id))
-                                                        .map(c => c.id);
-                                                    await updateStudent({
-                                                        originalId: zaloLinkStudent.id,
-                                                        updatedStudent: { ...zaloLinkStudent, zaloUserId: f.userId },
-                                                        classIds: currentClassIds,
-                                                    });
+                                                    await updateStudent({ ...zaloLinkStudent, zaloUserId: f.userId } as any);
                                                     toast.success(`Đã liên kết Zalo "${f.displayName}" cho ${zaloLinkStudent.name}`);
                                                     setZaloLinkStudent(null);
                                                     setZaloFollowers([]);

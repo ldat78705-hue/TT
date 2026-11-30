@@ -122,28 +122,17 @@ export const AttendanceHubScreen: React.FC = () => {
         });
 
         // 2. Fill in the projected schedule for unmarked days
-        // ✅ P5 FIX: Only show projected schedule for ACTIVE classes
-        const activeClasses = relevantClasses.filter(cls => {
-            const status = cls.classStatus || ClassStatus.ACTIVE;
-            return status === ClassStatus.ACTIVE;
-        });
-
         const loopDate = new Date(startOfMonth);
         while (loopDate <= endOfMonth) {
             const currentDate = new Date(loopDate);
             const dayOfWeek = currentDate.getDay();
             const dateString = formatDateString(currentDate);
 
-            activeClasses.forEach(cls => {
+            relevantClasses.forEach(cls => {
                 cls.schedule?.forEach(s => {
                     if (dayOfWeekToNumber[s.dayOfWeek] === dayOfWeek) {
                         const key = `${cls.id}|${dateString}`;
                         if (!eventsMap.has(key)) {
-                            // ✅ P5 FIX: Only show "Chưa điểm danh" if class was active on this date
-                            // Skip dates before class startDate or after class endDate
-                            if (cls.startDate && dateString < cls.startDate) return;
-                            if (cls.endDate && dateString > cls.endDate) return;
-
                             const isPast = currentDate < today;
                             eventsMap.set(key, {
                                 date: new Date(currentDate),

@@ -120,28 +120,13 @@ export function applyOperation(
         }
         case 'updateStudent': {
             const { originalId, updatedStudent, classIds } = payload;
-            // Cross-entity ID collision check (case-insensitive, matching addStudent logic)
-            if (originalId !== updatedStudent.id) {
-                const newId = updatedStudent.id?.toUpperCase();
-                if (data.students.some(s => s.id.toUpperCase() === newId)) throw new Error(`Học viên với mã '${updatedStudent.id}' đã tồn tại.`);
-                if (data.teachers.some(t => t.id.toUpperCase() === newId)) throw new Error(`Mã '${updatedStudent.id}' đã được sử dụng cho giáo viên. Vui lòng chọn mã khác.`);
-                if (data.staff.some(s => s.id.toUpperCase() === newId)) throw new Error(`Mã '${updatedStudent.id}' đã được sử dụng cho nhân viên. Vui lòng chọn mã khác.`);
-                if (newId === 'ADMIN' || newId === 'VIEWER') throw new Error(`Mã '${updatedStudent.id}' là tài khoản hệ thống, không thể sử dụng.`);
-            }
+            if (originalId !== updatedStudent.id && data.students.some(s => s.id === updatedStudent.id)) throw new Error(`Học viên với mã '${updatedStudent.id}' đã tồn tại.`);
             
             const originalStudent = data.students.find(s => s.id === originalId);
             
             // Preserve password if it exists and wasn't provided in the update
             if (originalStudent && originalStudent.password && !updatedStudent.password) {
                 updatedStudent.password = originalStudent.password;
-            }
-
-            // Preserve server-side fields that should not be overwritten by stale frontend data
-            if (originalStudent) {
-                updatedStudent.balance = originalStudent.balance;
-                updatedStudent.billedCourses = originalStudent.billedCourses;
-                updatedStudent.internalNotes = originalStudent.internalNotes;
-                updatedStudent.tags = originalStudent.tags;
             }
 
             // Preserve existing history or initialize it
@@ -263,14 +248,7 @@ export function applyOperation(
         }
         case 'updateTeacher': {
             const { originalId, updatedTeacher } = payload;
-            // Cross-entity ID collision check (case-insensitive, matching addTeacher logic)
-            if (originalId !== updatedTeacher.id) {
-                const newId = updatedTeacher.id?.toUpperCase();
-                if (data.teachers.some(t => t.id.toUpperCase() === newId)) throw new Error("Mã giáo viên đã tồn tại.");
-                if (data.students.some(s => s.id.toUpperCase() === newId)) throw new Error(`Mã '${updatedTeacher.id}' đã được sử dụng cho học viên. Vui lòng chọn mã khác.`);
-                if (data.staff.some(s => s.id.toUpperCase() === newId)) throw new Error(`Mã '${updatedTeacher.id}' đã được sử dụng cho nhân viên. Vui lòng chọn mã khác.`);
-                if (newId === 'ADMIN' || newId === 'VIEWER') throw new Error(`Mã '${updatedTeacher.id}' là tài khoản hệ thống, không thể sử dụng.`);
-            }
+            if (originalId !== updatedTeacher.id && data.teachers.some(t => t.id === updatedTeacher.id)) throw new Error("Mã giáo viên đã tồn tại.");
             
             const originalTeacher = data.teachers.find(t => t.id === originalId);
             
@@ -345,14 +323,7 @@ export function applyOperation(
         }
         case 'updateStaff': {
             const { originalId, updatedStaff } = payload;
-            // Cross-entity ID collision check (case-insensitive, matching addStaff logic)
-            if (originalId !== updatedStaff.id) {
-                const newId = updatedStaff.id?.toUpperCase();
-                if (data.staff.some(s => s.id.toUpperCase() === newId)) throw new Error("Mã nhân viên đã tồn tại.");
-                if (data.teachers.some(t => t.id.toUpperCase() === newId)) throw new Error(`Mã '${updatedStaff.id}' đã được sử dụng cho giáo viên. Vui lòng chọn mã khác.`);
-                if (data.students.some(s => s.id.toUpperCase() === newId)) throw new Error(`Mã '${updatedStaff.id}' đã được sử dụng cho học viên. Vui lòng chọn mã khác.`);
-                if (newId === 'ADMIN' || newId === 'VIEWER') throw new Error(`Mã '${updatedStaff.id}' là tài khoản hệ thống, không thể sử dụng.`);
-            }
+            if (originalId !== updatedStaff.id && data.staff.some(s => s.id === updatedStaff.id)) throw new Error("Mã nhân viên đã tồn tại.");
             
             const originalStaff = data.staff.find(s => s.id === originalId);
             // Preserve password if it exists and wasn't provided in the update
@@ -385,12 +356,6 @@ export function applyOperation(
                 data.attendance.forEach(a => { if (a.classId === originalId) a.classId = updatedClass.id; });
                 data.progressReports.forEach(p => { if (p.classId === originalId) p.classId = updatedClass.id; });
                 data.announcements.forEach(a => { if (a.classId === originalId) a.classId = updatedClass.id; });
-                // Update billedCourses when class ID changes to prevent PER_COURSE double billing
-                data.students.forEach(s => {
-                    if (s.billedCourses?.includes(originalId)) {
-                        s.billedCourses = s.billedCourses.map(id => id === originalId ? updatedClass.id : id);
-                    }
-                });
             }
             
             if (originalClass && (originalId !== updatedClass.id || originalClass.name !== updatedClass.name)) {
@@ -739,23 +704,6 @@ export function applyOperation(
                 if (student) student.balance += invoice.amount;
                 data.transactions.push({ id: generateUniqueId('TRX'), studentId: invoice.studentId, date: getVietnamTime(), type: TransactionType.ADJUSTMENT_CREDIT, description: `Hủy hóa đơn #${invoiceId}`, amount: invoice.amount, relatedInvoiceId: invoiceId });
             }
-            // Rollback billedCourses for PER_COURSE classes in cancelled invoice
-            if (invoice.details) {
-                const student = data.students.find(s => s.id === invoice.studentId);
-                if (student && student.billedCourses) {
-                    // Find PER_COURSE classes that were billed in this invoice
-                    const invoiceClasses = data.classes.filter(cls =>
-                        cls.fee.type === FeeType.PER_COURSE &&
-                        student.billedCourses!.includes(cls.id) &&
-                        invoice.details!.includes(cls.name) &&
-                        invoice.details!.includes('Trọn khóa')
-                    );
-                    if (invoiceClasses.length > 0) {
-                        const classIdsToRemove = new Set(invoiceClasses.map(c => c.id));
-                        student.billedCourses = student.billedCourses.filter(id => !classIdsToRemove.has(id));
-                    }
-                }
-            }
             recalculateStudentInvoices(invoice.studentId, getVietnamTime());
             break;
         }
@@ -785,14 +733,12 @@ export function applyOperation(
                 if (student) student.balance += invoice.amount;
             } else if (status === 'UNPAID' && oldStatus === 'PAID') {
                 invoice.paidDate = null;
-                // Remove ALL related payment transactions (not just the first one)
-                const relatedTxs = data.transactions.filter(t => t.relatedInvoiceId === invoiceId && t.type === TransactionType.PAYMENT);
-                if (relatedTxs.length > 0) {
-                    const relatedTxIds = new Set(relatedTxs.map(t => t.id));
-                    const totalPaymentAmount = relatedTxs.reduce((sum, t) => sum + t.amount, 0);
-                    data.transactions = data.transactions.filter(t => !relatedTxIds.has(t.id));
+                // Remove related payment transaction
+                const relatedTx = data.transactions.find(t => t.relatedInvoiceId === invoiceId && t.type === TransactionType.PAYMENT);
+                if (relatedTx) {
+                    data.transactions = data.transactions.filter(t => t.id !== relatedTx.id);
                     const student = data.students.find(s => s.id === invoice.studentId);
-                    if (student) student.balance -= totalPaymentAmount;
+                    if (student) student.balance -= relatedTx.amount;
                 }
             }
             
@@ -1182,13 +1128,11 @@ export function applyOperation(
             const { userId, role, newPassword, currentPassword } = payload;
             
             if (role === UserRole.ADMIN) {
-                // Note: data.ts performs bcrypt-aware verification of currentPassword
-                // and deletes it from payload before forwarding here.
-                // Only check currentPassword if it's still present (direct call without data.ts).
-                if (currentPassword !== undefined) {
-                    const correctCurrentPassword = data.settings?.adminPassword || '123456';
-                    if (currentPassword !== correctCurrentPassword) throw new Error('Mật khẩu hiện tại không đúng.');
+                if (currentPassword === undefined) {
+                    throw new Error('Mật khẩu hiện tại là bắt buộc.');
                 }
+                const correctCurrentPassword = data.settings?.adminPassword || '123456';
+                if (currentPassword !== correctCurrentPassword) throw new Error('Mật khẩu hiện tại không đúng.');
                 
                 if (!data.settings) data.settings = getMockDataState().settings;
                 data.settings.adminPassword = newPassword;

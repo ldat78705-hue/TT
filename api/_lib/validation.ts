@@ -16,7 +16,7 @@ const dateField = z.string().regex(/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?)?$/
 const studentSchema = z.object({
     id: idField,
     name: nameField,
-    dob: z.string().max(20),
+    dob: dateField,
     phone: z.string().max(20),
     address: z.string().max(500),
     parentName: z.string().max(200),

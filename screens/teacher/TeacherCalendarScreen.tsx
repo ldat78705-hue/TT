@@ -126,22 +126,8 @@ export const TeacherCalendarScreen: React.FC = () => {
         });
 
         myClasses.forEach(cls => {
-            // ✅ BUG-3 FIX: Only show projected schedule for ACTIVE classes (consistent with P5 in AttendanceHubScreen)
-            const classStatus = cls.classStatus || ClassStatus.ACTIVE;
-            const isClassActive = classStatus === ClassStatus.ACTIVE;
-            const hasAttendance = attendanceByClass.has(cls.id);
-
-            // Skip PAUSED/ENDED classes that have no attendance on this date (projected only)
-            if (!isClassActive && !hasAttendance) return;
-
             (cls.schedule || []).forEach((sched: ClassSchedule) => {
                 if (dayOfWeekToNumber[sched.dayOfWeek] === dayOfWeek) {
-                    // Skip dates outside class start/end period (for projected schedule)
-                    if (!hasAttendance) {
-                        if (cls.startDate && dateString < cls.startDate) return;
-                        if (cls.endDate && dateString > cls.endDate) return;
-                    }
-
                     const activeCount = (cls.studentIds || []).filter(sid => {
                         const st = state.students.find(s => s.id === sid);
                         return st && st.status === 'ACTIVE';
@@ -161,7 +147,7 @@ export const TeacherCalendarScreen: React.FC = () => {
                         endTime: sched.endTime,
                         studentCount: activeCount,
                         link: ROUTES.ATTENDANCE_DETAIL.replace(':classId', cls.id).replace(':date', dateString),
-                        isAttended: hasAttendance,
+                        isAttended: attendanceByClass.has(cls.id),
                         isPast: normalizedSelectedDate < today,
                         teacherNames: tNames,
                     });
