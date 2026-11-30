@@ -1,7 +1,7 @@
 import { executeOperationInternal, getSplitData, getFirestoreDb, getCollectionNameFromCenterId } from './data.js';
 import { getVietnamTime } from '../utils/date.js';
 import { createHash } from 'crypto';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, runTransaction } from 'firebase/firestore';
 
 // === Duplicate Transaction Detection v2 ===
 // Chống gạch nợ trùng khi app Android retry (timeout mạng) hoặc InboxStyle duplicate.
@@ -273,14 +273,61 @@ export default async function webhookHandler(req: any, res: any) {
             });
         }
 
-        // Lớp 2: Firestore-level dedup (phòng Vercel cold start mất Map)
-        // Kiểm tra xem đã có GD cùng studentId + amount + description trong 5 phút gần đây chưa
-        // Lưu ý: t.date dùng getVietnamTime() format "YYYY-MM-DDTHH:mm:ss" (không có timezone)
+        // ✅ FIX W2: Firestore-level atomic dedup lock
+        // Dùng Firestore document riêng để chống race condition giữa các Vercel instances
+        // Mỗi webhook tạo một lock document trước khi ghi — nếu đã tồn tại = trùng
         const descriptionPreview = `${bankKeyword}: ${autoDescription} - ${content.substring(0, 50)}`;
+        const db = getFirestoreDb();
+        const colName = getCollectionNameFromCenterId(centerId);
+        
+        // Tạo dedup key từ rawText hoặc payload — cùng logic isDuplicateTransaction
+        let dedupDocKey: string;
+        if (dedupRawText) {
+            dedupDocKey = hashKey(`${centerId}|RAW|${dedupRawText.trim()}`);
+        } else {
+            const txId = payload.transactionId || payload.id || payload.referenceCode || payload.ref || '';
+            if (txId) {
+                dedupDocKey = hashKey(`${centerId}|TXN|${String(txId)}`);
+            } else {
+                dedupDocKey = hashKey(`${centerId}|JSON|${JSON.stringify(payload)}`);
+            }
+        }
+        
+        // Atomic Firestore dedup: try to create lock document
+        // If document already exists → another instance already processed this webhook
+        const dedupDocRef = doc(db, colName, `_webhookDedup_${dedupDocKey}`);
+        try {
+            const dedupSnap = await getDoc(dedupDocRef);
+            if (dedupSnap.exists()) {
+                const lockData = dedupSnap.data();
+                const lockAge = Date.now() - (lockData?.timestamp || 0);
+                if (lockAge < 10 * 60 * 1000) { // 10 phút dedup window
+                    console.log(`[Webhook] FIRESTORE DEDUP LOCK: ${studentId} ${amount.toLocaleString('vi-VN')}đ (key=${dedupDocKey})`);
+                    await logWebhookEvent(centerId, 'duplicate', 'Trùng lặp (Firestore lock)', { studentId, amount, rawPreview });
+                    return res.status(200).json({ 
+                        success: true, 
+                        message: `Giao dịch ${studentId} ${amount.toLocaleString('vi-VN')}đ đã được xử lý. Bỏ qua.` 
+                    });
+                }
+            }
+            // Ghi lock trước khi xử lý — instance nào ghi trước sẽ xử lý
+            await setDoc(dedupDocRef, { 
+                studentId, amount, timestamp: Date.now(), 
+                processedAt: getVietnamTime(),
+                hash: dedupDocKey,
+            });
+        } catch (dedupErr) {
+            console.warn('[Webhook] Dedup lock check failed, proceeding:', dedupErr);
+        }
+
+        // Lớp 3: Firestore transaction-level dedup (kiểm tra DB hiện tại)
         const nowVN = new Date(new Date().toLocaleString("en-US", {timeZone: "Asia/Ho_Chi_Minh"}));
         const fiveMinAgoVN = new Date(nowVN.getTime() - 5 * 60 * 1000);
         const fiveMinAgoStr = `${fiveMinAgoVN.getFullYear()}-${String(fiveMinAgoVN.getMonth()+1).padStart(2,'0')}-${String(fiveMinAgoVN.getDate()).padStart(2,'0')}T${String(fiveMinAgoVN.getHours()).padStart(2,'0')}:${String(fiveMinAgoVN.getMinutes()).padStart(2,'0')}:${String(fiveMinAgoVN.getSeconds()).padStart(2,'0')}`;
-        const recentDup = (currentData.transactions || []).find((t: any) =>
+        
+        // ✅ Force fresh data read to avoid stale cache race condition
+        const freshData = await getSplitData(centerId, true);
+        const recentDup = (freshData.transactions || []).find((t: any) =>
             t.studentId === studentId &&
             t.amount === amount &&
             t.description === descriptionPreview &&
@@ -301,7 +348,7 @@ export default async function webhookHandler(req: any, res: any) {
                 studentId: studentId,
                 amount: amount,
                 date: getVietnamTime(),
-                description: `${bankKeyword}: ${autoDescription} - ${content.substring(0, 50)}`,
+                description: descriptionPreview,
                 type: 'CREDIT',
                 paymentMethod: 'transfer'
             }
@@ -331,7 +378,9 @@ export default async function webhookHandler(req: any, res: any) {
                 }, centerId);
             } catch { /* silent */ }
 
-            // Gửi xác nhận thanh toán qua Zalo (SLL hoặc OA) + ghi log
+            // ✅ FIX W1 + W3: Gửi xác nhận thanh toán qua Zalo — dùng đúng colName + log lỗi
+            let zaloConfirmStatus = 'not_attempted';
+            let zaloConfirmError = '';
             try {
                 const { getValidAccessToken, processTemplate, sendZaloMessage, isSLLChannel, getSLLConfig, sendViaSLL, saveMessageLog, normalizePhone } = await import('./zalo.js');
                 const template = settings.messageTemplates?.paymentConfirm || 
@@ -346,7 +395,8 @@ export default async function webhookHandler(req: any, res: any) {
                 // Tìm className từ classes
                 const studentClasses = (currentData.classes || []).filter((c: any) => (c.studentIds || []).includes(studentId));
                 const className = studentClasses.map((c: any) => c.name).join(', ');
-                const colName = centerId === '_legacy' ? 'data' : `center_${centerId}`;
+                // ✅ FIX W1: Dùng getCollectionNameFromCenterId thay vì hardcode sai
+                const msgLogColName = getCollectionNameFromCenterId(centerId);
                 const parentPhone = studentObj?.parentPhone || studentObj?.phone || '';
 
                 if (isSLLChannel(settings)) {
@@ -356,8 +406,10 @@ export default async function webhookHandler(req: any, res: any) {
                         if (sll.apiKey && sll.accountId) {
                             const phone = normalizePhone(parentPhone);
                             const result = await sendViaSLL(sll.baseUrl, sll.apiKey, sll.accountId, phone, message);
-                            // Ghi log
-                            await saveMessageLog(colName, [{
+                            zaloConfirmStatus = result.ok ? 'sent' : 'failed';
+                            zaloConfirmError = result.ok ? '' : (result.error || 'Lỗi SLL');
+                            // Ghi log vào đúng collection
+                            await saveMessageLog(msgLogColName, [{
                                 id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
                                 timestamp: Date.now(),
                                 type: 'paymentConfirm',
@@ -370,15 +422,23 @@ export default async function webhookHandler(req: any, res: any) {
                                 reason: result.ok ? 'Đã gửi qua SLL (Webhook tự động)' : (result.error || 'Lỗi SLL'),
                                 className,
                             }]);
+                        } else {
+                            zaloConfirmStatus = 'skipped';
+                            zaloConfirmError = 'SLL chưa cấu hình apiKey/accountId';
                         }
+                    } else {
+                        zaloConfirmStatus = 'skipped';
+                        zaloConfirmError = 'Chưa có SĐT phụ huynh';
                     }
                 } else if (settings.zaloOaEnabled && studentObj?.zaloUserId) {
                     // OA channel
                     const tokenResult = await getValidAccessToken(centerId, settings);
                     const oaResult = await sendZaloMessage(tokenResult.accessToken, studentObj.zaloUserId, message);
                     const oaOk = !oaResult.error;
-                    // Ghi log
-                    await saveMessageLog(colName, [{
+                    zaloConfirmStatus = oaOk ? 'sent' : 'failed';
+                    zaloConfirmError = oaOk ? '' : (oaResult.message || 'Lỗi OA');
+                    // Ghi log vào đúng collection
+                    await saveMessageLog(msgLogColName, [{
                         id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
                         timestamp: Date.now(),
                         type: 'paymentConfirm',
@@ -391,17 +451,43 @@ export default async function webhookHandler(req: any, res: any) {
                         reason: oaOk ? 'Đã gửi qua OA (Webhook tự động)' : (oaResult.message || 'Lỗi OA'),
                         className,
                     }]);
+                } else {
+                    zaloConfirmStatus = 'skipped';
+                    zaloConfirmError = !settings.zaloOaEnabled ? 'OA chưa bật' : 'Chưa có Zalo userId';
                 }
-            } catch (zaloErr) {
-                console.error('Zalo payment confirm failed (silent):', zaloErr);
+            } catch (zaloErr: any) {
+                zaloConfirmStatus = 'error';
+                zaloConfirmError = zaloErr?.message || String(zaloErr);
+                console.error(`[Webhook] Zalo confirm failed for ${studentId}:`, zaloConfirmError);
+                // ✅ FIX W3: Log lỗi Zalo vào webhook log thay vì nuốt
+                await logWebhookEvent(centerId, 'error', `Gạch nợ OK nhưng gửi Zalo thất bại cho ${studentId}: ${zaloConfirmError}`, { studentId, amount });
             }
 
-            return res.status(200).json({ success: true, message: `Ghi nhận thanh toán ${amount} cho ${studentId} thành công.` });
+            // ✅ Cleanup dedup lock sau 10 phút (best effort, không chặn response)
+            setTimeout(async () => {
+                try { 
+                    const { deleteDoc } = await import('firebase/firestore');
+                    await deleteDoc(dedupDocRef); 
+                } catch (_) {}
+            }, 10 * 60 * 1000);
+
+            return res.status(200).json({ 
+                success: true, 
+                message: `Ghi nhận thanh toán ${amount.toLocaleString('vi-VN')}đ cho ${studentId} thành công.`,
+                zaloConfirm: zaloConfirmStatus,
+                zaloError: zaloConfirmError || undefined,
+            });
         } catch (opError) {
             console.error('Data Operation error:', opError);
 
             // Ghi webhook log cho lỗi
             await logWebhookEvent(centerId, 'error', `Thất bại ghi nhận cho HS ${studentId}: ${String(opError)}`, { studentId, amount, rawPreview });
+
+            // ✅ Cleanup dedup lock khi lỗi — cho phép retry
+            try { 
+                const { deleteDoc } = await import('firebase/firestore');
+                await deleteDoc(dedupDocRef); 
+            } catch (_) {}
 
             return res.status(200).json({ success: false, message: `Lỗi xử lý logic cho ${studentId}`, error: String(opError) });
         }

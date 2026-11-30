@@ -102,7 +102,7 @@ export default async function handler(req: any, res: any) {
 
             // Delete existing documents BUT protect special docs
             // Use multiple batches to stay under Firestore 500-op limit
-            const RESET_PROTECTED_PREFIXES = ['_messageLog', 'webhookLog', '_autobackup'];
+            const RESET_PROTECTED_PREFIXES = ['_messageLog', 'webhookLog', '_autobackup', '_queueProgress', '_webhookDedup'];
             const querySnapshot = await getDocs(collection(db, colName));
             let deleteBatch = writeBatch(db);
             let deleteCount = 0;

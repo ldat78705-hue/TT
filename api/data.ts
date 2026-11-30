@@ -255,7 +255,7 @@ export async function getSplitData(centerId: string = '_legacy', forceRefresh = 
                 if (id === '_sync') { hasSyncDoc = true; return; }
                 // Skip documents not managed by the sharding system
                 // These are managed separately (e.g. by /api/zalo endpoint, auto-backup system)
-                if (id.startsWith('_messageLog') || id.startsWith('webhookLog') || id.startsWith('_autobackup')) return;
+                if (id.startsWith('_messageLog') || id.startsWith('webhookLog') || id.startsWith('_queueProgress') || id.startsWith('_webhookDedup') || id.startsWith('_autobackup')) return;
                 
                 hasData = true;
                 const docData = docSnap.data().data;
@@ -712,7 +712,7 @@ export async function executeOperationInternal(operation: { op: string, payload:
         // Only check deletions for affected collections
         // IMPORTANT: Never delete documents that are NOT managed by the sharding system
         // (e.g. _messageLog_*, webhookLogs, auditLogs stored separately, etc.)
-        const PROTECTED_PREFIXES = ['_messageLog', 'webhookLog', '_autobackup'];
+        const PROTECTED_PREFIXES = ['_messageLog', 'webhookLog', '_autobackup', '_queueProgress', '_webhookDedup'];
         Object.keys(cache.rawShardStrings).forEach(key => {
             if (key === '_sync') return;
             // Never delete protected documents (message logs, webhook logs, etc.)
@@ -1255,7 +1255,7 @@ export default async function handler(req: any, res: any) {
                 // 1. Delete all existing DATA documents to ensure a clean slate
                 // IMPORTANT: Preserve documents not managed by the sharding system
                 // Use multiple batches to stay under Firestore 500-op limit
-                const RESTORE_PROTECTED_PREFIXES = ['_messageLog', 'webhookLog', '_autobackup'];
+                const RESTORE_PROTECTED_PREFIXES = ['_messageLog', 'webhookLog', '_autobackup', '_queueProgress', '_webhookDedup'];
                 const querySnapshot = await getDocs(collection(db, colName));
                 let deleteBatch = writeBatch(db);
                 let deleteCount = 0;

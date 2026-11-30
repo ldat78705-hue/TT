@@ -501,7 +501,7 @@ export default async function handler(req: any, res: any) {
                         const id = docSnap.id;
                         if (id === '_sync') return;
                         // Skip special docs not part of app data
-                        if (id.startsWith('_messageLog') || id.startsWith('webhookLog') || id.startsWith('_autobackup')) return;
+                        if (id.startsWith('_messageLog') || id.startsWith('webhookLog') || id.startsWith('_queueProgress') || id.startsWith('_webhookDedup') || id.startsWith('_autobackup')) return;
                         const docData = docSnap.data().data;
 
                         let baseCol = id;
@@ -578,7 +578,7 @@ export default async function handler(req: any, res: any) {
 
                     // First: delete all existing docs in this center collection
                     // IMPORTANT: Protect special docs (messageLog, webhookLog, autobackup)
-                    const RESTORE_ALL_PROTECTED = ['_messageLog', 'webhookLog', '_autobackup'];
+                    const RESTORE_ALL_PROTECTED = ['_messageLog', 'webhookLog', '_autobackup', '_queueProgress', '_webhookDedup'];
                     const existingDocs = await getDocs(collection(db, colName));
                     const deleteBatches: any[] = [];
                     let deleteBatch = writeBatch(db);
