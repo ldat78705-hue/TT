@@ -22,8 +22,9 @@ for %%F in (server.log) do (
     )
 )
 
-:: == Determine server.js path ==
+:: == Determine server mode ==
 set "SERVER_JS="
+set "USE_NPX=0"
 if exist ".next-new\standalone\server.js" (
     set "SERVER_JS=.next-new\standalone\server.js"
     set "STATIC_SRC=.next-new\static"
@@ -34,15 +35,22 @@ if exist ".next-new\standalone\server.js" (
     set "STATIC_DST=.next\standalone\.next\static"
 ) else if exist "server.js" (
     set "SERVER_JS=server.js"
+) else if exist ".next\BUILD_ID" (
+    :: Non-standalone mode: build exists, use npx next start
+    set "USE_NPX=1"
+    set "SERVER_JS=npx-next-start"
 )
 
 if "!SERVER_JS!"=="" (
-    echo  [!] Khong tim thay server.js. Dang build...
+    echo  [!] Khong tim thay build. Dang build...
     call npx next build
     if exist ".next\standalone\server.js" (
         set "SERVER_JS=.next\standalone\server.js"
         set "STATIC_SRC=.next\static"
         set "STATIC_DST=.next\standalone\.next\static"
+    ) else if exist ".next\BUILD_ID" (
+        set "USE_NPX=1"
+        set "SERVER_JS=npx-next-start"
     ) else (
         echo  [!] Build that bai. Thoat.
         pause >nul
@@ -50,7 +58,7 @@ if "!SERVER_JS!"=="" (
     )
 )
 
-echo  [*] Server: !SERVER_JS!
+echo  [*] Mode: !SERVER_JS!
 
 :: Always ensure static files are copied
 if defined STATIC_DST (
@@ -99,7 +107,11 @@ timeout /t 2 /nobreak >nul
 
 :: Start server
 echo  [*] Khoi dong SLL server...
-start /B cmd /c "set PORT=3001&& set SLL_ROOT=%CD%&& node !SERVER_JS! >> server.log 2>&1"
+if !USE_NPX! EQU 1 (
+    start /B cmd /c "set PORT=3001&& cd /d %CD%&& npx next start -p 3001 >> server.log 2>&1"
+) else (
+    start /B cmd /c "set PORT=3001&& set SLL_ROOT=%CD%&& node !SERVER_JS! >> server.log 2>&1"
+)
 
 :: Wait for server to be ready
 set "SERVER_OK=0"
