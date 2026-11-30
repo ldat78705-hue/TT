@@ -273,9 +273,9 @@ export default async function webhookHandler(req: any, res: any) {
             });
         }
 
-        // ✅ FIX W2: Firestore-level atomic dedup lock
-        // Dùng Firestore document riêng để chống race condition giữa các Vercel instances
-        // Mỗi webhook tạo một lock document trước khi ghi — nếu đã tồn tại = trùng
+        // ✅ FIX W2v2: Firestore-level ATOMIC dedup lock using runTransaction
+        // Dùng Firestore transaction để chống race condition giữa các Vercel instances
+        // runTransaction đảm bảo chỉ 1 instance có thể tạo lock document
         const descriptionPreview = `${bankKeyword}: ${autoDescription} - ${content.substring(0, 50)}`;
         const db = getFirestoreDb();
         const colName = getCollectionNameFromCenterId(centerId);
@@ -293,31 +293,42 @@ export default async function webhookHandler(req: any, res: any) {
             }
         }
         
-        // Atomic Firestore dedup: try to create lock document
-        // If document already exists → another instance already processed this webhook
+        // ✅ Atomic Firestore dedup using runTransaction
+        // Transaction đảm bảo: read + write atomic → 2 instance không thể cùng tạo lock
         const dedupDocRef = doc(db, colName, `_webhookDedup_${dedupDocKey}`);
+        const DEDUP_LOCK_TTL_MS = 10 * 60 * 1000; // 10 phút
         try {
-            const dedupSnap = await getDoc(dedupDocRef);
-            if (dedupSnap.exists()) {
-                const lockData = dedupSnap.data();
-                const lockAge = Date.now() - (lockData?.timestamp || 0);
-                if (lockAge < 10 * 60 * 1000) { // 10 phút dedup window
-                    console.log(`[Webhook] FIRESTORE DEDUP LOCK: ${studentId} ${amount.toLocaleString('vi-VN')}đ (key=${dedupDocKey})`);
-                    await logWebhookEvent(centerId, 'duplicate', 'Trùng lặp (Firestore lock)', { studentId, amount, rawPreview });
-                    return res.status(200).json({ 
-                        success: true, 
-                        message: `Giao dịch ${studentId} ${amount.toLocaleString('vi-VN')}đ đã được xử lý. Bỏ qua.` 
-                    });
+            const lockResult = await runTransaction(db, async (transaction) => {
+                const dedupSnap = await transaction.get(dedupDocRef);
+                if (dedupSnap.exists()) {
+                    const lockData = dedupSnap.data();
+                    const lockAge = Date.now() - (lockData?.timestamp || 0);
+                    if (lockAge < DEDUP_LOCK_TTL_MS) {
+                        return { isDuplicate: true }; // Đã có instance khác xử lý
+                    }
+                    // Lock cũ hết hạn → ghi đè
                 }
-            }
-            // Ghi lock trước khi xử lý — instance nào ghi trước sẽ xử lý
-            await setDoc(dedupDocRef, { 
-                studentId, amount, timestamp: Date.now(), 
-                processedAt: getVietnamTime(),
-                hash: dedupDocKey,
+                // Tạo lock mới (atomic — chỉ 1 instance thành công)
+                transaction.set(dedupDocRef, { 
+                    studentId, amount, timestamp: Date.now(), 
+                    processedAt: getVietnamTime(),
+                    hash: dedupDocKey,
+                    expiresAt: Date.now() + DEDUP_LOCK_TTL_MS, // For manual cleanup later
+                });
+                return { isDuplicate: false };
             });
+            
+            if (lockResult.isDuplicate) {
+                console.log(`[Webhook] FIRESTORE DEDUP LOCK: ${studentId} ${amount.toLocaleString('vi-VN')}đ (key=${dedupDocKey})`);
+                await logWebhookEvent(centerId, 'duplicate', 'Trùng lặp (Firestore lock)', { studentId, amount, rawPreview });
+                return res.status(200).json({ 
+                    success: true, 
+                    message: `Giao dịch ${studentId} ${amount.toLocaleString('vi-VN')}đ đã được xử lý. Bỏ qua.` 
+                });
+            }
         } catch (dedupErr) {
-            console.warn('[Webhook] Dedup lock check failed, proceeding:', dedupErr);
+            console.warn('[Webhook] Dedup lock transaction failed, proceeding:', dedupErr);
+            // Nếu transaction fail → vẫn tiến hành (fallback sang DB-level dedup bên dưới)
         }
 
         // Lớp 3: Firestore transaction-level dedup (kiểm tra DB hiện tại)
@@ -463,13 +474,10 @@ export default async function webhookHandler(req: any, res: any) {
                 await logWebhookEvent(centerId, 'error', `Gạch nợ OK nhưng gửi Zalo thất bại cho ${studentId}: ${zaloConfirmError}`, { studentId, amount });
             }
 
-            // ✅ Cleanup dedup lock sau 10 phút (best effort, không chặn response)
-            setTimeout(async () => {
-                try { 
-                    const { deleteDoc } = await import('firebase/firestore');
-                    await deleteDoc(dedupDocRef); 
-                } catch (_) {}
-            }, 10 * 60 * 1000);
+            // ✅ Dedup lock tự hết hạn sau DEDUP_LOCK_TTL_MS (10 phút)
+            // Không dùng setTimeout (Vercel kill function ngay sau response)
+            // Lock docs sẽ tự động bị bỏ qua khi hết hạn (kiểm tra lockAge ở trên)
+            // Cleanup hàng loạt: có thể thêm cron job hoặc cleanup khi đọc logs
 
             return res.status(200).json({ 
                 success: true, 
