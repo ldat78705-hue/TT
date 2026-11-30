@@ -314,20 +314,36 @@ export default async function handler(req: any, res: any) {
             try {
                 const sendJobsDocRef = doc(db, colName, 'sendJobs');
                 const syncDocRef = doc(db, colName, '_sync');
+                let txDebug = '';
                 await runTransaction(db, async (transaction) => {
                     const sendJobsDoc = await transaction.get(sendJobsDocRef);
-                    const sendJobsData = sendJobsDoc.exists() ? (sendJobsDoc.data()?.data || []) : [];
+                    if (!sendJobsDoc.exists()) {
+                        txDebug = 'sendJobs doc NOT FOUND';
+                        return;
+                    }
+                    const rawData = sendJobsDoc.data();
+                    const sendJobsData = rawData?.data || [];
+                    txDebug = `doc exists, jobs=${sendJobsData.length}`;
                     
                     const cbJob = sendJobsData.find((j: any) => j.id === cbJobId);
-                    if (!cbJob) return; // Job not found — skip silently
+                    if (!cbJob) {
+                        txDebug += `, job ${cbJobId} NOT FOUND in [${sendJobsData.map((j:any) => j.id).join(',')}]`;
+                        return;
+                    }
 
                     cbLogType = cbJob.messageType === 'tuition' ? 'tuition' : 'overdue';
 
                     const cbResult = cbJob.results?.find((r: any) => r.studentId === cbStudentId);
-                    if (!cbResult) return; // Student not in job
+                    if (!cbResult) {
+                        txDebug += `, student ${cbStudentId} NOT IN results`;
+                        return;
+                    }
 
                     // Idempotency guard — don't re-process already processed results
-                    if (cbResult.status !== 'pending') return;
+                    if (cbResult.status !== 'pending') {
+                        txDebug += `, student ${cbStudentId} already ${cbResult.status}`;
+                        return;
+                    }
 
                     // Update result
                     cbResult.status = cbStatus;
@@ -349,6 +365,8 @@ export default async function handler(req: any, res: any) {
                         cbJob.status = 'processing';
                     }
 
+                    txDebug += `, UPDATED progress=${sentC}/${failedC}/${skippedC} done=${doneC}/${cbJob.totalStudents}`;
+
                     // Save student result for message log (outside transaction)
                     cbStudentResult = { ...cbResult, studentName: cbResult.studentName, parentName: cbResult.parentName, phone: cbResult.phone, message: cbResult.message, className: cbResult.className, amount: cbResult.amount };
 
@@ -356,7 +374,7 @@ export default async function handler(req: any, res: any) {
                     // ✅ Update _sync to invalidate all caches (Vercel instances)
                     transaction.set(syncDocRef, { syncId: `${Date.now()}_cb_${cbStudentId}`, lastUpdatedAt: Date.now() });
                 });
-                console.log(`Queue callback OK: ${cbStudentId} → ${cbStatus}`);
+                console.log(`Queue callback TX: ${cbStudentId} → ${cbStatus} | ${txDebug}`);
             } catch (updateErr: any) {
                 console.error(`Queue callback transaction error for ${cbStudentId}:`, updateErr?.message || updateErr);
                 // Continue — don't fail the whole callback
@@ -395,7 +413,7 @@ export default async function handler(req: any, res: any) {
                 console.error('Failed to save queue callback log:', logErr);
             }
 
-            return res.status(200).json({ success: true });
+            return res.status(200).json({ success: true, v: '2.4.1-tx' });
         } catch (error: any) {
             console.error('Queue callback FATAL error:', error?.message || error, error?.stack);
             return res.status(500).json({ error: error.message || 'Lỗi callback' });

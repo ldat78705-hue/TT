@@ -686,7 +686,9 @@ export async function POST(request) {
                   });
                   if (cbResponse.ok || cbResponse.status === 200) {
                     cbSuccess = true;
-                    console.log(`[queue] Callback OK for ${r.name}: ${cbResponse.status}`);
+                    let cbBody = "";
+                    try { cbBody = await cbResponse.text(); } catch (_) {}
+                    console.log(`[queue] Callback OK for ${r.name}: ${cbResponse.status} body=${cbBody.substring(0, 200)}`);
                   } else {
                     let cbBody = "";
                     try { cbBody = await cbResponse.text(); } catch (_) {}
