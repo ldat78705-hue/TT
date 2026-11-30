@@ -2098,71 +2098,83 @@ export default async function handler(req: any, res: any) {
                     return res.status(400).json({ error: 'Thiếu jobId' });
                 }
                 
-                // ✅ NEW: Read progress from dedicated progress document (atomic increments)
-                // Then merge with original job data from sendJobs
+                // ✅ Read progress from dedicated progress document (uses atomic increment)
                 try {
-                    // 1. Read progress document (always fresh — small, single doc)
                     const progressDocRef = doc(db, colName, `_queueProgress_${statusJobId}`);
                     const progressSnap = await getDoc(progressDocRef);
                     
-                    // 2. Read original job from sendJobs for metadata (results list, totalStudents, etc.)
-                    const sendJobsRef = doc(db, colName, 'sendJobs');
-                    const sendJobsSnap = await getDoc(sendJobsRef);
+                    if (progressSnap.exists()) {
+                        // Progress document exists — build response entirely from it + sendJobs metadata
+                        const progressData = progressSnap.data();
+                        const realProgress = progressData.progress || { sent: 0, failed: 0, skipped: 0 };
+                        const totalStudents = progressData.totalStudents || 0;
+                        const doneCount = (realProgress.sent || 0) + (realProgress.failed || 0) + (realProgress.skipped || 0);
+                        
+                        // Determine status from progress
+                        let jobStatus = 'queued';
+                        if (doneCount >= totalStudents && totalStudents > 0) {
+                            jobStatus = (realProgress.failed || 0) > 0 ? 'partial' : 'completed';
+                        } else if (doneCount > 0) {
+                            jobStatus = 'processing';
+                        }
+                        
+                        // Try to get results list from sendJobs (for failed details, retry)
+                        let results: any[] = [];
+                        let skippedDuplicate = 0;
+                        try {
+                            const sendJobsSnap = await getDoc(doc(db, colName, 'sendJobs'));
+                            if (sendJobsSnap.exists()) {
+                                const job = (sendJobsSnap.data()?.data || []).find((j: any) => j.id === statusJobId);
+                                if (job) {
+                                    results = job.results || [];
+                                    skippedDuplicate = job.skippedDuplicate || 0;
+                                    // Merge individual result statuses from progress doc
+                                    const progressResults = progressData.results || {};
+                                    results.forEach((r: any) => {
+                                        const pResult = progressResults[r.studentId];
+                                        if (pResult) {
+                                            r.status = pResult.status;
+                                            r.error = pResult.error || undefined;
+                                            r.sentAt = pResult.sentAt || undefined;
+                                        }
+                                    });
+                                }
+                            }
+                        } catch (_) { /* best effort */ }
+                        
+                        return res.status(200).json({
+                            success: true,
+                            job: {
+                                id: statusJobId,
+                                status: jobStatus,
+                                totalStudents,
+                                progress: realProgress,
+                                results,
+                                skippedDuplicate,
+                                messageType: progressData.messageType || 'overdue',
+                                createdAt: progressData.createdAt,
+                            },
+                        });
+                    }
                     
+                    // No progress document — fall back to sendJobs (old jobs before v2.5.0)
+                    const sendJobsSnap = await getDoc(doc(db, colName, 'sendJobs'));
                     if (!sendJobsSnap.exists()) {
                         return res.status(404).json({ error: 'Job không tồn tại' });
                     }
-                    
-                    const allJobs = sendJobsSnap.data()?.data || [];
-                    const statusJob = allJobs.find((j: any) => j.id === statusJobId);
+                    const statusJob = (sendJobsSnap.data()?.data || []).find((j: any) => j.id === statusJobId);
                     if (!statusJob) {
                         return res.status(404).json({ error: 'Job không tồn tại' });
                     }
-                    
-                    // 3. Merge progress from progress document into job
-                    if (progressSnap.exists()) {
-                        const progressData = progressSnap.data();
-                        const realProgress = progressData.progress || { sent: 0, failed: 0, skipped: 0 };
-                        statusJob.progress = realProgress;
-                        
-                        // Calculate status from progress
-                        const doneCount = (realProgress.sent || 0) + (realProgress.failed || 0) + (realProgress.skipped || 0);
-                        if (doneCount >= statusJob.totalStudents) {
-                            statusJob.status = (realProgress.failed || 0) > 0 ? 'partial' : 'completed';
-                        } else if (doneCount > 0) {
-                            statusJob.status = 'processing';
-                        }
-                        
-                        // Merge individual results status
-                        const progressResults = progressData.results || {};
-                        if (statusJob.results) {
-                            statusJob.results.forEach((r: any) => {
-                                const pResult = progressResults[r.studentId];
-                                if (pResult) {
-                                    r.status = pResult.status;
-                                    r.error = pResult.error || undefined;
-                                    r.sentAt = pResult.sentAt || undefined;
-                                }
-                            });
-                        }
-                    }
-                    
-                    return res.status(200).json({
-                        success: true,
-                        job: statusJob,
-                    });
+                    return res.status(200).json({ success: true, job: statusJob });
                 } catch (statusErr: any) {
                     console.error('Queue status error:', statusErr?.message);
-                    // Fallback: try getSplitData
                     const statusData = await getSplitData(centerId, true);
                     const statusJob = (statusData.sendJobs || []).find((j: any) => j.id === statusJobId);
                     if (!statusJob) {
                         return res.status(404).json({ error: 'Job không tồn tại' });
                     }
-                    return res.status(200).json({
-                        success: true,
-                        job: statusJob,
-                    });
+                    return res.status(200).json({ success: true, job: statusJob });
                 }
             }
 

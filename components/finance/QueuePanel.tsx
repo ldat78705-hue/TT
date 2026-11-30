@@ -145,18 +145,25 @@ export function QueuePanel({ jobId, onClose, onComplete, onRetry, messageType }:
           {doneCount}/{total} HV ({pct}%)
         </span>
         {progress.sent > 0 && (
-          <span className="text-emerald-600 dark:text-emerald-400">✅ {progress.sent}</span>
+          <span className="text-emerald-600 dark:text-emerald-400">✅ Gửi OK: {progress.sent}</span>
         )}
         {progress.skipped > 0 && (
-          <span className="text-blue-600 dark:text-blue-400">⏭️ {progress.skipped}</span>
+          <span className="text-blue-600 dark:text-blue-400">⏭️ Bỏ qua: {progress.skipped}</span>
         )}
         {progress.failed > 0 && (
-          <span className="text-red-600 dark:text-red-400">❌ {progress.failed}</span>
+          <span className="text-red-600 dark:text-red-400">❌ Lỗi: {progress.failed}</span>
         )}
         {(job.skippedDuplicate || 0) > 0 && (
           <span className="text-amber-600 dark:text-amber-400">🔄 Trùng: {job.skippedDuplicate}</span>
         )}
       </div>
+
+      {/* Completion summary */}
+      {isDone && (
+        <div className={`text-sm font-medium mt-1 mb-2 ${progress.failed === 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
+          📊 Kết quả: {progress.sent} thành công{progress.failed > 0 ? `, ${progress.failed} thất bại` : ''}{progress.skipped > 0 ? `, ${progress.skipped} bỏ qua` : ''} / {total} HV
+        </div>
+      )}
 
       {/* Failed details */}
       {isDone && failedResults.length > 0 && (
