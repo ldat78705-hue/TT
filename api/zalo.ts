@@ -307,29 +307,37 @@ export default async function handler(req: any, res: any) {
                 return res.status(400).json({ error: 'Thiếu jobId hoặc studentId' });
             }
 
-            // ✅ FIX C1: All mutations inside executeOperationInternal (holds lock, reads fresh data)
-            // Use a custom operation 'queueCallbackUpdate' that atomically updates job
-            const updateResult = await executeOperationInternal({
-                op: 'queueCallbackUpdate',
-                payload: {
-                    jobId: cbJobId,
-                    studentId: cbStudentId,
-                    invoiceId: cbInvoiceId,
-                    status: cbStatus,
-                    error: cbError,
-                    centerId: cbCenterId, // ✅ FIX H2: validate inside operation
-                }
-            }, cbCenterId);
-
-            // Mark invoice reminder separately (also inside lock)
-            if (cbStatus === 'sent' && cbInvoiceId) {
+            // ✅ Update job progress atomically
+            try {
                 await executeOperationInternal({
-                    op: 'markInvoiceReminder',
-                    payload: { invoiceIds: [cbInvoiceId], reminderDate: getVietnamTime() }
+                    op: 'queueCallbackUpdate',
+                    payload: {
+                        jobId: cbJobId,
+                        studentId: cbStudentId,
+                        invoiceId: cbInvoiceId,
+                        status: cbStatus,
+                        error: cbError,
+                        centerId: cbCenterId,
+                    }
                 }, cbCenterId);
+            } catch (updateErr: any) {
+                console.error(`Queue callback update error for ${cbStudentId}:`, updateErr?.message || updateErr);
+                // Continue — don't fail the whole callback just because progress update failed
             }
 
-            // ✅ FIX Q5: Save message log entry for queue callback
+            // Mark invoice reminder separately
+            if (cbStatus === 'sent' && cbInvoiceId) {
+                try {
+                    await executeOperationInternal({
+                        op: 'markInvoiceReminder',
+                        payload: { invoiceIds: [cbInvoiceId], reminderDate: getVietnamTime() }
+                    }, cbCenterId);
+                } catch (reminderErr: any) {
+                    console.error(`Queue callback markReminder error for ${cbInvoiceId}:`, reminderErr?.message || reminderErr);
+                }
+            }
+
+            // ✅ Save message log entry for queue callback
             try {
                 const cbData = await getSplitData(cbCenterId);
                 const cbJob = (cbData.sendJobs || []).find((j: any) => j.id === cbJobId);
@@ -356,7 +364,7 @@ export default async function handler(req: any, res: any) {
 
             return res.status(200).json({ success: true });
         } catch (error: any) {
-            console.error('Queue callback error:', error);
+            console.error('Queue callback FATAL error:', error?.message || error, error?.stack);
             return res.status(500).json({ error: error.message || 'Lỗi callback' });
         }
     }
