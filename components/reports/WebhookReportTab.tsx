@@ -39,11 +39,17 @@ export const WebhookReportTab: React.FC<WebhookReportTabProps> = ({ startDate, e
     const canDelete = role === UserRole.ADMIN || role === UserRole.MANAGER || role === UserRole.ACCOUNTANT;
 
     const reportData = useMemo(() => {
+        // ✅ Filter webhook transactions — hỗ trợ cả custom bankKeyword (VCB, Techcombank, etc.)
+        // Match: description starts with "MBBank:" hoặc chứa "webhook" hoặc chứa "Thanh toán HP tự động"
+        // hoặc paymentMethod=transfer + description kết thúc bằng "HOC PHI HS..."
         let relevantTransactions = transactions.filter(t => 
             t.date.substring(0, 10) >= startDate && 
             t.date.substring(0, 10) <= endDate &&
             t.type === TransactionType.PAYMENT &&
-            (t.description.startsWith('MBBank:') || t.description.toLowerCase().includes('webhook'))
+            (t.description.startsWith('MBBank:') || 
+             t.description.toLowerCase().includes('webhook') ||
+             t.description.includes('Thanh toán HP tự động') ||
+             (t.paymentMethod === 'transfer' && /:\s*Thanh toán HP/.test(t.description)))
         );
 
         const studentMap: Map<string, Student> = new Map(students.map((s: Student) => [s.id, s]));

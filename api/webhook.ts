@@ -1,7 +1,7 @@
 import { executeOperationInternal, getSplitData, getFirestoreDb, getCollectionNameFromCenterId } from './data.js';
 import { getVietnamTime } from '../utils/date.js';
 import { createHash } from 'crypto';
-import { doc, getDoc, setDoc, runTransaction } from 'firebase/firestore';
+import { doc, getDoc, setDoc, deleteDoc, runTransaction } from 'firebase/firestore';
 
 // === Duplicate Transaction Detection v2 ===
 // Chống gạch nợ trùng khi app Android retry (timeout mạng) hoặc InboxStyle duplicate.
@@ -81,15 +81,17 @@ async function logWebhookEvent(centerId: string, status: 'success' | 'skipped' |
         };
         
         // Read current logs, prepend new entry, trim to MAX
-        const snap = await getDoc(docRef);
-        let logs: any[] = [];
-        if (snap.exists()) {
-            logs = snap.data()?.data || [];
-        }
-        logs.unshift(entry);
-        if (logs.length > MAX_WEBHOOK_LOGS) logs = logs.slice(0, MAX_WEBHOOK_LOGS);
-        
-        await setDoc(docRef, { data: logs });
+        // ✅ Dùng runTransaction để tránh race condition khi nhiều webhook đồng thời
+        await runTransaction(db, async (transaction) => {
+            const snap = await transaction.get(docRef);
+            let logs: any[] = [];
+            if (snap.exists()) {
+                logs = snap.data()?.data || [];
+            }
+            logs.unshift(entry);
+            if (logs.length > MAX_WEBHOOK_LOGS) logs = logs.slice(0, MAX_WEBHOOK_LOGS);
+            transaction.set(docRef, { data: logs });
+        });
     } catch(e) { 
         console.error('[WebhookLog] Failed to write:', e);
     }
@@ -223,7 +225,7 @@ export default async function webhookHandler(req: any, res: any) {
             return res.status(200).json({ success: true, message: 'Giao dịch tiền RA (debit), bỏ qua.' });
         }
         
-        if (!amount || !content) {
+        if (!amount || amount <= 0 || !content) {
             await logWebhookEvent(centerId, 'skipped', 'Không trích xuất được số tiền hoặc nội dung', { rawPreview });
             return res.status(200).json({ success: true, message: 'No amount or valid content extracted, ignoring.' });
         }
@@ -368,8 +370,8 @@ export default async function webhookHandler(req: any, res: any) {
         try {
             await executeOperationInternal(operation, centerId);
 
-            // Find student name for display
-            const studentObj = currentData.students.find((s: any) => s.id === studentId);
+            // Find student name for display — dùng freshData để tránh stale cache
+            const studentObj = freshData.students.find((s: any) => s.id === studentId);
             const studentName = studentObj?.name || studentId;
 
             // Ghi webhook log cho giao dịch thành công
@@ -403,8 +405,8 @@ export default async function webhookHandler(req: any, res: any) {
                     centerName: settings.name || 'Trung tâm',
                 });
 
-                // Tìm className từ classes
-                const studentClasses = (currentData.classes || []).filter((c: any) => (c.studentIds || []).includes(studentId));
+                // Tìm className từ classes — dùng freshData
+                const studentClasses = (freshData.classes || []).filter((c: any) => (c.studentIds || []).includes(studentId));
                 const className = studentClasses.map((c: any) => c.name).join(', ');
                 // ✅ FIX W1: Dùng getCollectionNameFromCenterId thay vì hardcode sai
                 const msgLogColName = getCollectionNameFromCenterId(centerId);
@@ -493,7 +495,6 @@ export default async function webhookHandler(req: any, res: any) {
 
             // ✅ Cleanup dedup lock khi lỗi — cho phép retry
             try { 
-                const { deleteDoc } = await import('firebase/firestore');
                 await deleteDoc(dedupDocRef); 
             } catch (_) {}
 
