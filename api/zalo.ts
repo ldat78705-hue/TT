@@ -16,7 +16,7 @@ import { verifyToken } from './_lib/jwt.js';
 import { UserRole } from '../types.js';
 import { aggregateStudentScores, generateAutoComment, ScoreHistory } from '../utils/autoComment.js';
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore, doc, getDoc, updateDoc, setDoc, runTransaction, getDocFromServer } from 'firebase/firestore';
+import { getFirestore, doc, getDoc, updateDoc, setDoc, runTransaction, getDocFromServer, increment, deleteField } from 'firebase/firestore';
 import { authenticateServer } from './_lib/serverAuth.js';
 import { getSplitData, executeOperationInternal } from './data.js';
 import fs from 'fs';
@@ -307,77 +307,78 @@ export default async function handler(req: any, res: any) {
                 return res.status(400).json({ error: 'Thiếu jobId hoặc studentId' });
             }
 
-            // ✅ FIX CRITICAL: Use Firestore transaction for atomic sendJobs update
-            // (In-memory lock does NOT work on Vercel serverless — each request may run on different instance)
+            // ✅ NEW APPROACH: Use atomic field-level updates instead of transaction on sendJobs array
+            // Each callback writes to a separate progress document: _queueProgress_{jobId}
+            // Uses Firestore increment() for counters — no race conditions!
             let cbStudentResult: any = null;
             let cbLogType: 'tuition' | 'overdue' = 'overdue';
             let txDebug = 'init';
             try {
-                const sendJobsDocRef = doc(db, colName, 'sendJobs');
-                const syncDocRef = doc(db, colName, '_sync');
-                await runTransaction(db, async (transaction) => {
-                    const sendJobsDoc = await transaction.get(sendJobsDocRef);
-                    if (!sendJobsDoc.exists()) {
-                        txDebug = 'sendJobs doc NOT FOUND';
-                        return;
-                    }
-                    const rawData = sendJobsDoc.data();
-                    const sendJobsData = rawData?.data || [];
-                    txDebug = `doc exists, jobs=${sendJobsData.length}`;
-                    
-                    const cbJob = sendJobsData.find((j: any) => j.id === cbJobId);
-                    if (!cbJob) {
-                        txDebug += `, job ${cbJobId} NOT FOUND in [${sendJobsData.map((j:any) => j.id).join(',')}]`;
-                        return;
-                    }
-
-                    cbLogType = cbJob.messageType === 'tuition' ? 'tuition' : 'overdue';
-
-                    const cbResult = cbJob.results?.find((r: any) => r.studentId === cbStudentId);
-                    if (!cbResult) {
-                        txDebug += `, student ${cbStudentId} NOT IN results[${cbJob.results?.length || 0}]`;
-                        return;
-                    }
-
-                    // Idempotency guard — don't re-process already processed results
-                    if (cbResult.status !== 'pending') {
-                        txDebug += `, student ${cbStudentId} already ${cbResult.status}`;
-                        return;
-                    }
-
-                    // Update result
-                    cbResult.status = cbStatus;
-                    cbResult.error = cbError || undefined;
-                    cbResult.sentAt = cbStatus === 'sent' ? getVietnamTime() : undefined;
-
-                    // Recount progress (atomic, inside transaction, on fresh data)
-                    const sentC = cbJob.results.filter((r: any) => r.status === 'sent').length;
-                    const failedC = cbJob.results.filter((r: any) => r.status === 'failed').length;
-                    const skippedC = cbJob.results.filter((r: any) => r.status === 'skipped' || r.status === 'duplicate').length;
-                    const doneC = sentC + failedC + skippedC;
-
-                    cbJob.progress = { sent: sentC, failed: failedC, skipped: skippedC };
-
-                    if (doneC >= cbJob.totalStudents) {
-                        cbJob.status = failedC > 0 ? 'partial' : 'completed';
-                        cbJob.completedAt = getVietnamTime();
+                const progressDocRef = doc(db, colName, `_queueProgress_${cbJobId}`);
+                
+                // Atomic update: set this student's result + increment counters
+                const updatePayload: Record<string, any> = {
+                    [`results.${cbStudentId}.status`]: cbStatus,
+                    [`results.${cbStudentId}.sentAt`]: cbStatus === 'sent' ? getVietnamTime() : null,
+                    [`results.${cbStudentId}.error`]: cbError || null,
+                    lastUpdatedAt: Date.now(),
+                };
+                
+                // Increment progress counters atomically
+                if (cbStatus === 'sent') {
+                    updatePayload['progress.sent'] = increment(1);
+                } else if (cbStatus === 'failed') {
+                    updatePayload['progress.failed'] = increment(1);
+                } else if (cbStatus === 'skipped' || cbStatus === 'duplicate') {
+                    updatePayload['progress.skipped'] = increment(1);
+                }
+                
+                // Try updateDoc first (doc should exist from queue_bulk_send init)
+                try {
+                    await updateDoc(progressDocRef, updatePayload);
+                    txDebug = `updateDoc OK: ${cbStudentId}→${cbStatus}`;
+                } catch (updateErr: any) {
+                    // If doc doesn't exist yet, create it
+                    if (updateErr?.code === 'not-found' || updateErr?.message?.includes('No document to update')) {
+                        await setDoc(progressDocRef, {
+                            jobId: cbJobId,
+                            progress: { 
+                                sent: cbStatus === 'sent' ? 1 : 0, 
+                                failed: cbStatus === 'failed' ? 1 : 0, 
+                                skipped: (cbStatus === 'skipped' || cbStatus === 'duplicate') ? 1 : 0 
+                            },
+                            results: {
+                                [cbStudentId]: { status: cbStatus, sentAt: cbStatus === 'sent' ? getVietnamTime() : null, error: cbError || null }
+                            },
+                            lastUpdatedAt: Date.now(),
+                        });
+                        txDebug = `setDoc (created) OK: ${cbStudentId}→${cbStatus}`;
                     } else {
-                        cbJob.status = 'processing';
+                        throw updateErr;
                     }
+                }
 
-                    txDebug += `, UPDATED progress=${sentC}/${failedC}/${skippedC} done=${doneC}/${cbJob.totalStudents}`;
+                // Also get messageType from sendJobs for log type (best effort)
+                try {
+                    const sendJobsSnap = await getDoc(doc(db, colName, 'sendJobs'));
+                    if (sendJobsSnap.exists()) {
+                        const jobs = sendJobsSnap.data()?.data || [];
+                        const job = jobs.find((j: any) => j.id === cbJobId);
+                        if (job) {
+                            cbLogType = job.messageType === 'tuition' ? 'tuition' : 'overdue';
+                            // Get student info from job results for log
+                            const studentResult = job.results?.find((r: any) => r.studentId === cbStudentId);
+                            if (studentResult) {
+                                cbStudentResult = { ...studentResult };
+                            }
+                        }
+                    }
+                } catch (_) { /* best effort */ }
 
-                    // Save student result for message log (outside transaction)
-                    cbStudentResult = { ...cbResult, studentName: cbResult.studentName, parentName: cbResult.parentName, phone: cbResult.phone, message: cbResult.message, className: cbResult.className, amount: cbResult.amount };
-
-                    transaction.set(sendJobsDocRef, { data: sendJobsData });
-                    // ✅ Update _sync to invalidate all caches (Vercel instances)
-                    transaction.set(syncDocRef, { syncId: `${Date.now()}_cb_${cbStudentId}`, lastUpdatedAt: Date.now() });
-                });
-                console.log(`Queue callback TX: ${cbStudentId} → ${cbStatus} | ${txDebug}`);
+                console.log(`Queue callback: ${cbStudentId} → ${cbStatus} | ${txDebug}`);
             } catch (updateErr: any) {
-                txDebug = `TX_ERROR: ${updateErr?.message || updateErr}`;
-                console.error(`Queue callback transaction error for ${cbStudentId}:`, updateErr?.message || updateErr);
+                txDebug = `PROGRESS_ERROR: ${updateErr?.message || updateErr}`;
+                console.error(`Queue callback progress error for ${cbStudentId}:`, updateErr?.message || updateErr);
                 // Continue — don't fail the whole callback
             }
 
@@ -414,7 +415,7 @@ export default async function handler(req: any, res: any) {
                 console.error('Failed to save queue callback log:', logErr);
             }
 
-            return res.status(200).json({ success: true, v: '2.4.3-debug', tx: txDebug });
+            return res.status(200).json({ success: true, v: '2.5.0-atomicIncr', tx: txDebug });
         } catch (error: any) {
             console.error('Queue callback FATAL error:', error?.message || error, error?.stack);
             return res.status(500).json({ error: error.message || 'Lỗi callback' });
@@ -2004,6 +2005,23 @@ export default async function handler(req: any, res: any) {
                 // Save job to Firestore
                 await executeOperationInternal({ op: 'addSendJob', payload: newJob }, centerId);
 
+                // ✅ Create separate progress document for real-time tracking
+                // This document uses atomic increment() — no race conditions
+                try {
+                    const progressDocRef = doc(db, colName, `_queueProgress_${jobId}`);
+                    await setDoc(progressDocRef, {
+                        jobId,
+                        totalStudents: processedStudents.length,
+                        progress: { sent: 0, failed: 0, skipped: 0 },
+                        results: {},
+                        createdAt: Date.now(),
+                        messageType: queueLogType,
+                        status: 'queued',
+                    });
+                } catch (progressInitErr: any) {
+                    console.error(`Failed to create progress doc for ${jobId}:`, progressInitErr?.message);
+                }
+
                 // Send to SLL worker
                 if (isSLLChannel(settings)) {
                     const { baseUrl, apiKey, accountId } = getSLLConfig(settings);
@@ -2079,38 +2097,71 @@ export default async function handler(req: any, res: any) {
                 if (!statusJobId) {
                     return res.status(400).json({ error: 'Thiếu jobId' });
                 }
-                // ✅ FIX CRITICAL: Read sendJobs doc DIRECTLY from Firestore server
-                // (getSplitData reads entire collection which may return stale cache on Vercel)
+                
+                // ✅ NEW: Read progress from dedicated progress document (atomic increments)
+                // Then merge with original job data from sendJobs
                 try {
+                    // 1. Read progress document (always fresh — small, single doc)
+                    const progressDocRef = doc(db, colName, `_queueProgress_${statusJobId}`);
+                    const progressSnap = await getDoc(progressDocRef);
+                    
+                    // 2. Read original job from sendJobs for metadata (results list, totalStudents, etc.)
                     const sendJobsRef = doc(db, colName, 'sendJobs');
-                    const sendJobsSnap = await getDocFromServer(sendJobsRef);
+                    const sendJobsSnap = await getDoc(sendJobsRef);
+                    
                     if (!sendJobsSnap.exists()) {
-                        return res.status(404).json({ error: 'Job không tồn tại', debug: 'sendJobs doc NOT EXISTS' });
+                        return res.status(404).json({ error: 'Job không tồn tại' });
                     }
+                    
                     const allJobs = sendJobsSnap.data()?.data || [];
                     const statusJob = allJobs.find((j: any) => j.id === statusJobId);
                     if (!statusJob) {
-                        return res.status(404).json({ error: 'Job không tồn tại', debug: `job not in ${allJobs.length} jobs: [${allJobs.map((j:any)=>j.id).join(',')}]` });
+                        return res.status(404).json({ error: 'Job không tồn tại' });
                     }
-                    console.log(`Queue status: ${statusJobId} progress=${JSON.stringify(statusJob.progress)} status=${statusJob.status} (directRead)`);
+                    
+                    // 3. Merge progress from progress document into job
+                    if (progressSnap.exists()) {
+                        const progressData = progressSnap.data();
+                        const realProgress = progressData.progress || { sent: 0, failed: 0, skipped: 0 };
+                        statusJob.progress = realProgress;
+                        
+                        // Calculate status from progress
+                        const doneCount = (realProgress.sent || 0) + (realProgress.failed || 0) + (realProgress.skipped || 0);
+                        if (doneCount >= statusJob.totalStudents) {
+                            statusJob.status = (realProgress.failed || 0) > 0 ? 'partial' : 'completed';
+                        } else if (doneCount > 0) {
+                            statusJob.status = 'processing';
+                        }
+                        
+                        // Merge individual results status
+                        const progressResults = progressData.results || {};
+                        if (statusJob.results) {
+                            statusJob.results.forEach((r: any) => {
+                                const pResult = progressResults[r.studentId];
+                                if (pResult) {
+                                    r.status = pResult.status;
+                                    r.error = pResult.error || undefined;
+                                    r.sentAt = pResult.sentAt || undefined;
+                                }
+                            });
+                        }
+                    }
+                    
                     return res.status(200).json({
                         success: true,
                         job: statusJob,
-                        _readMethod: 'directServer',
                     });
                 } catch (statusErr: any) {
-                    console.error('Queue status directRead error (falling back to getSplitData):', statusErr?.message);
+                    console.error('Queue status error:', statusErr?.message);
                     // Fallback: try getSplitData
                     const statusData = await getSplitData(centerId, true);
                     const statusJob = (statusData.sendJobs || []).find((j: any) => j.id === statusJobId);
                     if (!statusJob) {
                         return res.status(404).json({ error: 'Job không tồn tại' });
                     }
-                    console.log(`Queue status FALLBACK: ${statusJobId} progress=${JSON.stringify(statusJob.progress)} status=${statusJob.status}`);
                     return res.status(200).json({
                         success: true,
                         job: statusJob,
-                        _readMethod: 'fallbackSplitData',
                     });
                 }
             }
