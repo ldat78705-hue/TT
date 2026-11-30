@@ -1914,6 +1914,7 @@ export default async function handler(req: any, res: any) {
                     amount: st.amount || 0,
                     message: st.processedMessage, // ✅ FIX Q3: Store full message for log & retry
                     className: st.className || '', // ✅ Store className for log
+                    invoiceMonth: st.invoiceMonth || '', // ✅ FIX R1: Store invoiceMonth for retry
                     status: 'pending' as const,
                 }));
 

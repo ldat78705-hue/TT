@@ -63,9 +63,12 @@ export function QueuePanel({ jobId, onClose, onComplete, onRetry }: QueuePanelPr
       const retryStudents = failedResults.map(r => ({
         studentId: r.studentId,
         name: r.studentName,
+        parentName: (r as any).parentName || '', // ✅ FIX R1: Include parentName for template
         parentPhone: r.phone,
         invoiceId: r.invoiceId,
-        amount: r.amount || 0, // ✅ FIX M4: Use stored amount
+        amount: r.amount || 0,
+        className: (r as any).className || '', // ✅ FIX R1: Include className for template
+        invoiceMonth: (r as any).invoiceMonth || '', // ✅ FIX R1: Include invoiceMonth for deadline
       }));
       const result = await queueRetryFailed(retryStudents);
       if (result.success && result.jobId) {
