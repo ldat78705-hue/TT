@@ -691,7 +691,7 @@ export const InvoicesTab: React.FC = () => {
                 <QueuePanel
                     jobId={activeJobId}
                     onClose={() => setActiveJobId(null)}
-                    onComplete={() => {}}
+                    onComplete={() => { refreshData(); }}
                     onRetry={(newJobId) => setActiveJobId(newJobId)}
                 />
             )}
