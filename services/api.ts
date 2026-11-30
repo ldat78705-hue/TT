@@ -397,14 +397,14 @@ export async function zaloGetFollowersList() {
     return response.json();
 }
 
-export async function zaloSendOverdueReminders(students: { name: string; parentName: string; parentPhone?: string; zaloUserId?: string; amount: number; imageUrl?: string; imageStoragePath?: string }[]) {
+export async function zaloSendOverdueReminders(students: { name: string; parentName: string; parentPhone?: string; zaloUserId?: string; amount: number; imageUrl?: string; imageStoragePath?: string }[], messageType?: 'tuition' | 'overdue') {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 55000); // 55s client timeout < 60s Vercel
     try {
         const response = await fetch('/api/zalo', {
             method: 'POST',
             headers: getHeaders(),
-            body: JSON.stringify({ action: 'send_overdue_reminders', students }),
+            body: JSON.stringify({ action: 'send_overdue_reminders', students, messageType }),
             signal: controller.signal,
         });
         clearTimeout(timeoutId);
@@ -424,11 +424,11 @@ export async function zaloSendOverdueReminders(students: { name: string; parentN
 }
 
 // ===== Queue Bulk Send =====
-export async function queueBulkSend(students: { studentId: string; name: string; parentName?: string; parentPhone?: string; amount: number; imageUrl?: string; invoiceId?: string; message?: string }[]) {
+export async function queueBulkSend(students: { studentId: string; name: string; parentName?: string; parentPhone?: string; amount: number; imageUrl?: string; invoiceId?: string; message?: string }[], messageType?: 'tuition' | 'overdue') {
     const response = await fetch('/api/zalo', {
         method: 'POST',
         headers: getHeaders(),
-        body: JSON.stringify({ action: 'queue_bulk_send', students }),
+        body: JSON.stringify({ action: 'queue_bulk_send', students, messageType }),
     });
     return response.json();
 }
@@ -442,9 +442,9 @@ export async function getQueueStatus(jobId: string) {
     return response.json();
 }
 
-export async function queueRetryFailed(students: { studentId: string; name: string; parentName?: string; parentPhone?: string; amount: number; imageUrl?: string; invoiceId?: string; message?: string }[]) {
+export async function queueRetryFailed(students: { studentId: string; name: string; parentName?: string; parentPhone?: string; amount: number; imageUrl?: string; invoiceId?: string; message?: string }[], messageType?: 'tuition' | 'overdue') {
     // Retry = same as queue_bulk_send but with only failed students
-    return queueBulkSend(students);
+    return queueBulkSend(students, messageType);
 }
 
 export async function uploadDebtImage(imageBase64: string, studentId: string, _studentName: string): Promise<{ success: boolean; imageUrl?: string; storagePath?: string; error?: string }> {

@@ -496,7 +496,7 @@ export const InvoicesTab: React.FC = () => {
                                                 className: st.className || '', // ✅ FIX Q6: Pass className for log
                                                 message: st.message || '',
                                             }));
-                                            const queueResult = await queueBulkSend(queueStudents);
+                                            const queueResult = await queueBulkSend(queueStudents, 'tuition');
                                             if (queueResult.success && queueResult.jobId) {
                                                 setActiveJobId(queueResult.jobId);
                                                 usedQueue = true; // ✅ FIX: local flag for finally block
@@ -526,7 +526,7 @@ export const InvoicesTab: React.FC = () => {
                                             setImageGenProgress(`Đang gửi ${batchNum}/${totalBatches} (${batchStart + 1}-${Math.min(batchStart + BATCH_SIZE, studentsToSend.length)}/${studentsToSend.length} HV)...`);
                                             
                                             try {
-                                                const result = await zaloSendOverdueReminders(batch);
+                                                const result = await zaloSendOverdueReminders(batch, 'tuition');
                                                 if (result.success) {
                                                     const batchSent = result.summary.sent || 0;
                                                     totalSent += batchSent;
@@ -693,6 +693,7 @@ export const InvoicesTab: React.FC = () => {
                     onClose={() => setActiveJobId(null)}
                     onComplete={() => { refreshData(); }}
                     onRetry={(newJobId) => setActiveJobId(newJobId)}
+                    messageType="tuition"
                 />
             )}
             

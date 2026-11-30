@@ -27,7 +27,7 @@ declare global {
 }
 
 export const UnpaidStudentsReport: React.FC = () => {
-    const { state, markInvoiceReminder } = useData();
+    const { state, markInvoiceReminder, refreshData } = useData();
     const { role } = useAuth();
     const { toast } = useToast();
     const { students, classes, settings, transactions, attendance } = state;
@@ -281,8 +281,9 @@ export const UnpaidStudentsReport: React.FC = () => {
                     <QueuePanel
                         jobId={activeJobId}
                         onClose={() => setActiveJobId(null)}
-                        onComplete={() => {}}
+                        onComplete={() => { refreshData(); }}
                         onRetry={(newJobId) => setActiveJobId(newJobId)}
+                        messageType="overdue"
                     />
                 )}
 

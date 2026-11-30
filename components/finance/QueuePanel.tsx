@@ -7,9 +7,10 @@ interface QueuePanelProps {
   onClose: () => void;
   onComplete?: (job: SendJob) => void;
   onRetry?: (newJobId: string) => void; // ✅ FIX M3: callback instead of reload
+  messageType?: 'tuition' | 'overdue'; // ✅ Pass through for retry log type
 }
 
-export function QueuePanel({ jobId, onClose, onComplete, onRetry }: QueuePanelProps) {
+export function QueuePanel({ jobId, onClose, onComplete, onRetry, messageType }: QueuePanelProps) {
   const [job, setJob] = useState<SendJob | null>(null);
   const [error, setError] = useState('');
   const [showDetails, setShowDetails] = useState(false);
@@ -70,7 +71,7 @@ export function QueuePanel({ jobId, onClose, onComplete, onRetry }: QueuePanelPr
         className: (r as any).className || '', // ✅ FIX R1: Include className for template
         invoiceMonth: (r as any).invoiceMonth || '', // ✅ FIX R1: Include invoiceMonth for deadline
       }));
-      const result = await queueRetryFailed(retryStudents);
+      const result = await queueRetryFailed(retryStudents, messageType);
       if (result.success && result.jobId) {
         // ✅ FIX M3: Use callback instead of page reload
         if (onRetry) {

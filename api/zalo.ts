@@ -334,11 +334,12 @@ export default async function handler(req: any, res: any) {
                 const cbData = await getSplitData(cbCenterId);
                 const cbJob = (cbData.sendJobs || []).find((j: any) => j.id === cbJobId);
                 const cbStudentResult = cbJob?.results?.find((r: any) => r.studentId === cbStudentId);
+                const cbLogType: 'tuition' | 'overdue' = cbJob?.messageType === 'tuition' ? 'tuition' : 'overdue';
                 if (cbStudentResult) {
                     await saveMessageLog(colName, [{
                         id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
                         timestamp: Date.now(),
-                        type: 'overdue' as const,
+                        type: cbLogType,
                         channel: 'sll' as 'sll' | 'oa',
                         studentName: cbStudentResult.studentName || '',
                         parentName: cbStudentResult.parentName || '',
@@ -886,7 +887,8 @@ export default async function handler(req: any, res: any) {
             
             // ===== SEND OVERDUE TUITION REMINDERS (BULK) =====
             case 'send_overdue_reminders': {
-                const { students: overdueStudents } = payload;
+                const { students: overdueStudents, messageType } = payload;
+                const logType: 'tuition' | 'overdue' = messageType === 'tuition' ? 'tuition' : 'overdue';
                 
                 if (!overdueStudents || !Array.isArray(overdueStudents) || overdueStudents.length === 0) {
                     return res.status(400).json({ error: 'Không có học viên để gửi nhắc nhở' });
@@ -1051,7 +1053,7 @@ export default async function handler(req: any, res: any) {
                 const overdueLogEntries: MessageLogEntry[] = results.filter(r => r.status !== 'skipped').map((r: any, i: number) => ({
                     id: `msg_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 8)}`,
                     timestamp: Date.now(),
-                    type: 'overdue' as const,
+                    type: logType,
                     channel: (isSLLChannel(settings) ? 'sll' : 'oa') as 'sll' | 'oa',
                     studentName: r.studentName || '',
                     parentName: r.parentName || '',
@@ -1824,7 +1826,8 @@ export default async function handler(req: any, res: any) {
 
             // ===== QUEUE: Create bulk send job =====
             case 'queue_bulk_send': {
-                const { students: queueStudents, invoiceIds: queueInvIds } = payload;
+                const { students: queueStudents, invoiceIds: queueInvIds, messageType: queueMsgType } = payload;
+                const queueLogType: 'tuition' | 'overdue' = queueMsgType === 'tuition' ? 'tuition' : 'overdue';
                 if (!Array.isArray(queueStudents) || queueStudents.length === 0) {
                     return res.status(400).json({ error: 'Danh sách học viên trống' });
                 }
@@ -1927,6 +1930,7 @@ export default async function handler(req: any, res: any) {
                     skippedDuplicate: duplicateStudents.length,
                     progress: { sent: 0, failed: 0, skipped: 0 },
                     results: jobResults,
+                    messageType: queueLogType, // ✅ Store messageType for callback log
                 };
 
                 // Queue only supports SLL channel
