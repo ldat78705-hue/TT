@@ -1,8 +1,8 @@
 import type { AppData } from '../types.js';
 import { getMockDataState } from './_lib/mockData.js';
-import { applyOperation } from './_lib/operations.js';
+import { applyOperation, recalculateStudentInvoicesForData } from './_lib/operations.js';
 import { verifyToken } from './_lib/jwt.js';
-import { UserRole } from '../types.js';
+import { UserRole, TransactionType } from '../types.js';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getFirestore, doc, getDoc, getDocs, setDoc, collection, writeBatch, onSnapshot, runTransaction } from 'firebase/firestore';
 import { hashPassword, verifyPassword } from './_lib/crypto.js';
@@ -741,6 +741,11 @@ export async function executeOperationInternal(operation: { op: string, payload:
                     if (val === null) delete cache.rawShardStrings[key];
                     else cache.rawShardStrings[key] = val;
                 });
+                if (operation.op === 'clearAllTransactions') {
+                    await clearWebhookDedupStore(centerId).catch(err => {
+                        console.error('Failed to clear webhook dedup store:', err);
+                    });
+                }
             } catch (err) {
                 cache.cachedData = null; 
                 throw err;
@@ -948,6 +953,321 @@ export async function executeTuitionTransaction(payload: any, centerId: string =
     } finally {
         releaseLock(centerId);
     }
+}
+
+export interface WebhookPaymentAtomicInput {
+    studentId: string;
+    amount: number;
+    date: string;
+    description: string;
+    paymentMethod?: 'transfer' | 'cash';
+    rawHash: string;
+    bankTxnHash?: string | null;
+    externalTxnId?: string | null;
+    rawPreview?: string;
+    studentInvoiceMonths?: string[];
+}
+
+export type WebhookPaymentAtomicResult =
+    | { status: 'recorded'; transactionId: string; studentName: string; newBalance: number }
+    | { status: 'duplicate'; reason: string }
+    | { status: 'student_not_found' };
+
+/**
+ * Atomically verifies webhook idempotency (against both the persistent dedup subcollection
+ * and the latest DB transactions) and records the student payment, balance update,
+ * and invoice recalculation in a single Firestore transaction.
+ */
+export async function executeWebhookPaymentAtomic(
+    input: WebhookPaymentAtomicInput,
+    centerId: string = '_legacy'
+): Promise<WebhookPaymentAtomicResult> {
+    await authenticateServer();
+    const cache = getCenterCache(centerId);
+    const colName = getCollectionName(centerId);
+    const {
+        studentId,
+        amount,
+        date,
+        description,
+        paymentMethod,
+        rawHash,
+        bankTxnHash,
+        externalTxnId,
+        rawPreview,
+        studentInvoiceMonths = [],
+    } = input;
+
+    const txShardKey = getShardKey({ date }, 'transactions');
+    const currentInvShardKey = getShardKey({ month: date.substring(0, 7) }, 'invoices');
+    const monthShardKeys = studentInvoiceMonths.map(m => getShardKey({ month: m }, 'invoices'));
+    const uniqueInvShardKeys = Array.from(new Set([...monthShardKeys, currentInvShardKey].filter(Boolean)));
+
+    const rawDedupRef = doc(db, colName, 'webhookLogs', 'dedup', rawHash);
+    const bankTxnDedupRef = bankTxnHash ? doc(db, colName, 'webhookLogs', 'dedup', bankTxnHash) : null;
+    const studentsRef = doc(db, colName, 'students');
+    const txRef = doc(db, colName, txShardKey);
+    const invRefs = uniqueInvShardKeys.map(k => ({ key: k, ref: doc(db, colName, k) }));
+
+    interface AtomicTxOutcome {
+        result: WebhookPaymentAtomicResult;
+        committedStudents?: any[];
+        committedTxShard?: any[];
+        committedInvShards?: Record<string, any[]>;
+        newSyncId?: string;
+    }
+
+    const outcome = await runTransaction<AtomicTxOutcome>(db, async (transaction) => {
+        // 1. READ-BEFORE-WRITE: fetch all required documents atomically
+        const reads: Promise<any>[] = [
+            transaction.get(rawDedupRef),
+            bankTxnDedupRef ? transaction.get(bankTxnDedupRef) : Promise.resolve(null),
+            transaction.get(studentsRef),
+            transaction.get(txRef),
+            ...invRefs.map(item => transaction.get(item.ref)),
+        ];
+        const [rawDedupSnap, bankTxnDedupSnap, studentsSnap, txSnap, ...invSnaps] = await Promise.all(reads);
+
+        // 2. Permanent idempotency check (no 10-minute expiration for completed entries)
+        if (rawDedupSnap.exists()) {
+            const d = rawDedupSnap.data();
+            const isCompleted = d?.status === 'completed' || (!d?.status && !!d?.processedAt);
+            const isActiveProcessing = d?.status === 'processing' && Date.now() - (d?.timestamp || 0) < 90_000;
+            if (isCompleted || isActiveProcessing) {
+                return {
+                    result: {
+                        status: 'duplicate',
+                        reason: isCompleted
+                            ? 'Trùng 100% nội dung giao dịch (Firestore dedup)'
+                            : 'Giao dịch trùng lặp đang được xử lý',
+                    },
+                };
+            }
+        }
+
+        if (bankTxnDedupSnap && bankTxnDedupSnap.exists()) {
+            const bd = bankTxnDedupSnap.data();
+            const isCompleted = bd?.status === 'completed' || (!bd?.status && !!bd?.processedAt);
+            const isActiveProcessing = bd?.status === 'processing' && Date.now() - (bd?.timestamp || 0) < 90_000;
+            if (isCompleted || isActiveProcessing) {
+                return {
+                    result: {
+                        status: 'duplicate',
+                        reason: 'Trùng mã giao dịch ngân hàng (Firestore dedup)',
+                    },
+                };
+            }
+        }
+
+        const transactions: any[] = txSnap.exists() ? (txSnap.data().data || []) : [];
+        const dbDup = transactions.find((t: any) =>
+            (t.webhookHash && t.webhookHash === rawHash) ||
+            (externalTxnId && t.externalTxnId && t.externalTxnId === externalTxnId)
+        );
+        if (dbDup) {
+            // Backfill dedup marker so subsequent lookups short-circuit without loading transactions
+            transaction.set(rawDedupRef, {
+                status: 'completed',
+                studentId,
+                amount,
+                rawHash,
+                externalTxnId: externalTxnId || null,
+                rawPreview: (rawPreview || '').substring(0, 500),
+                transactionId: dbDup.id,
+                processedAt: dbDup.date || date,
+                timestamp: Date.now(),
+            });
+            return {
+                result: {
+                    status: 'duplicate',
+                    reason: `Đã tồn tại trong sổ giao dịch (${dbDup.id})`,
+                },
+            };
+        }
+
+        const students: any[] = studentsSnap.exists() ? (studentsSnap.data().data || []) : [];
+        const student = students.find((s: any) => s.id === studentId);
+        if (!student) {
+            return { result: { status: 'student_not_found' } };
+        }
+
+        // 3. Prepare invoice shards for recalculation
+        const beforeInvStrings: Record<string, string> = {};
+        const invShardMap: Record<string, any[]> = {};
+        const combinedInvoices: any[] = [];
+
+        invRefs.forEach((item, idx) => {
+            const snap = invSnaps[idx];
+            const list: any[] = snap.exists() ? (snap.data().data || []) : [];
+            beforeInvStrings[item.key] = JSON.stringify(list);
+            // Deep-clone objects so recalculate mutations reflect inside invShardMap cleanly
+            const cloned = list.map((inv: any) => ({ ...inv }));
+            invShardMap[item.key] = cloned;
+            combinedInvoices.push(...cloned);
+        });
+
+        // 4. Apply balance credit, invoice recalculation, and transaction push
+        student.balance += amount;
+        recalculateStudentInvoicesForData(students, combinedInvoices, studentId, date);
+
+        const trxId = `TRX-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
+        const newTxRecord: Record<string, any> = {
+            id: trxId,
+            studentId,
+            date,
+            type: TransactionType.PAYMENT,
+            description,
+            amount,
+            paymentMethod: paymentMethod || 'transfer',
+            webhookHash: rawHash,
+            source: 'webhook',
+        };
+        if (externalTxnId) {
+            newTxRecord.externalTxnId = externalTxnId;
+        }
+        transactions.push(newTxRecord);
+
+        // 5. Commit all mutations atomically
+        transaction.set(rawDedupRef, {
+            status: 'completed',
+            studentId,
+            amount,
+            rawHash,
+            externalTxnId: externalTxnId || null,
+            rawPreview: (rawPreview || '').substring(0, 500),
+            transactionId: trxId,
+            processedAt: date,
+            timestamp: Date.now(),
+        });
+        if (bankTxnDedupRef) {
+            transaction.set(bankTxnDedupRef, {
+                status: 'completed',
+                studentId,
+                amount,
+                rawHash,
+                externalTxnId: externalTxnId || null,
+                transactionId: trxId,
+                processedAt: date,
+                timestamp: Date.now(),
+            });
+        }
+        transaction.set(studentsRef, { data: students });
+        transaction.set(txRef, { data: transactions });
+
+        const changedInvShards: Record<string, any[]> = {};
+        for (const item of invRefs) {
+            const updatedInvList = invShardMap[item.key];
+            if (JSON.stringify(updatedInvList) !== beforeInvStrings[item.key]) {
+                transaction.set(item.ref, { data: updatedInvList });
+                changedInvShards[item.key] = updatedInvList;
+            }
+        }
+
+        const syncId = Date.now().toString() + '_' + Math.random().toString(36).substring(2);
+        transaction.set(doc(db, colName, '_sync'), { syncId, lastUpdatedAt: Date.now() });
+
+        return {
+            result: {
+                status: 'recorded',
+                transactionId: trxId,
+                studentName: student.name || studentId,
+                newBalance: student.balance,
+            },
+            committedStudents: students,
+            committedTxShard: transactions,
+            committedInvShards: changedInvShards,
+            newSyncId: syncId,
+        };
+    });
+
+    // Update in-memory cache cleanly from committed snapshots
+    if (outcome.result.status === 'recorded' && cache.cachedData && outcome.committedStudents && outcome.committedTxShard) {
+        const updatedData = { ...cache.cachedData };
+        updatedData.students = outcome.committedStudents;
+
+        const otherTransactions = (updatedData.transactions || []).filter(
+            (t: any) => getShardKey({ date: t.date }, 'transactions') !== txShardKey
+        );
+        updatedData.transactions = [...otherTransactions, ...outcome.committedTxShard];
+        cache.rawShardStrings['students'] = JSON.stringify(outcome.committedStudents);
+        cache.rawShardStrings[txShardKey] = JSON.stringify(outcome.committedTxShard);
+
+        const invShards = outcome.committedInvShards || {};
+        const changedKeys = Object.keys(invShards);
+        if (changedKeys.length > 0) {
+            const changedSet = new Set(changedKeys);
+            const otherInvoices = (updatedData.invoices || []).filter(
+                (inv: any) => !changedSet.has(getShardKey(inv, 'invoices'))
+            );
+            const mergedChanged = changedKeys.flatMap(k => invShards[k]);
+            updatedData.invoices = [...otherInvoices, ...mergedChanged];
+            changedKeys.forEach(k => {
+                cache.rawShardStrings[k] = JSON.stringify(invShards[k]);
+            });
+        }
+
+        cache.cachedData = updatedData as any;
+        cache.localSyncId = outcome.newSyncId || '';
+    }
+
+    return outcome.result;
+}
+
+/**
+ * Atomically appends a management announcement without overwriting concurrent writes.
+ */
+export async function addAnnouncementAtomic(
+    payload: { title: string; content: string; targetAudience?: string; createdAt: string; createdBy: string },
+    centerId: string = '_legacy'
+): Promise<void> {
+    await authenticateServer();
+    const cache = getCenterCache(centerId);
+    const colName = getCollectionName(centerId);
+    const annRef = doc(db, colName, 'announcements');
+    const newAnn = {
+        ...payload,
+        id: `ANN-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+    };
+    let committedList: any[] = [];
+    let newSyncId = '';
+
+    await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(annRef);
+        const existing: any[] = snap.exists() ? (snap.data().data || []) : [];
+        committedList = [newAnn, ...existing];
+        newSyncId = Date.now().toString() + '_' + Math.random().toString(36).substring(2);
+        transaction.set(annRef, { data: committedList });
+        transaction.set(doc(db, colName, '_sync'), { syncId: newSyncId, lastUpdatedAt: Date.now() });
+    });
+
+    if (cache.cachedData) {
+        cache.cachedData = { ...cache.cachedData, announcements: committedList as any };
+        cache.rawShardStrings['announcements'] = JSON.stringify(committedList);
+        cache.localSyncId = newSyncId;
+    }
+}
+
+/**
+ * Clears the webhook dedup subcollection when all transactions or center data are wiped.
+ */
+export async function clearWebhookDedupStore(centerId: string = '_legacy'): Promise<void> {
+    await authenticateServer();
+    const colName = getCollectionName(centerId);
+    const dedupSnap = await getDocs(collection(db, colName, 'webhookLogs', 'dedup'));
+    if (dedupSnap.empty) return;
+
+    let batch = writeBatch(db);
+    let count = 0;
+    for (const d of dedupSnap.docs) {
+        batch.delete(d.ref);
+        count++;
+        if (count >= 450) {
+            await batch.commit();
+            batch = writeBatch(db);
+            count = 0;
+        }
+    }
+    if (count > 0) await batch.commit();
 }
 
 export default async function handler(req: any, res: any) {

@@ -77,6 +77,9 @@ const adjustmentSchema = z.object({
     description: z.string().min(1, 'Mô tả không được để trống').max(500),
     type: z.enum(['CREDIT', 'DEBIT']),
     paymentMethod: z.enum(['transfer', 'cash']).optional(),
+    webhookHash: z.string().max(128).optional(),
+    externalTxnId: z.string().max(128).optional(),
+    source: z.enum(['webhook', 'manual']).optional(),
 });
 
 const advancePaymentSchema = z.object({

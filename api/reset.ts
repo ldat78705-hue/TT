@@ -5,6 +5,7 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getFirestore, doc, writeBatch, collection, getDocs, setDoc } from 'firebase/firestore';
 import { hashPassword } from './_lib/crypto.js';
 import { authenticateServer } from './_lib/serverAuth.js';
+import { clearWebhookDedupStore } from './data.js';
 import fs from 'fs';
 import path from 'path';
 
@@ -126,6 +127,9 @@ export default async function handler(req: any, res: any) {
             writeBatchObj.set(doc(db, colName, '_sync'), { lastUpdatedAt: Date.now() });
             
             await writeBatchObj.commit();
+            await clearWebhookDedupStore(centerId || '_legacy').catch(err => {
+                console.error('Failed to clear webhook dedup store on reset:', err);
+            });
             
             // Strip passwords before returning
             if (mockData.teachers) {

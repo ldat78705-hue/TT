@@ -258,10 +258,12 @@ export async function saveMessageLog(colName: string, entries: MessageLogEntry[]
         const now = new Date();
         const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
         const logDocRef = doc(db, colName, `_messageLog_${monthKey}`);
-        const logDoc = await getDoc(logDocRef);
-        const existing: MessageLogEntry[] = logDoc.exists() ? (logDoc.data()?.entries || []) : [];
-        const updated = [...existing, ...entries];
-        await setDoc(logDocRef, { entries: updated, updatedAt: Date.now() });
+        await runTransaction(db, async (transaction) => {
+            const logDoc = await transaction.get(logDocRef);
+            const existing: MessageLogEntry[] = logDoc.exists() ? (logDoc.data()?.entries || []) : [];
+            const updated = [...existing, ...entries];
+            transaction.set(logDocRef, { entries: updated, updatedAt: Date.now() });
+        });
     } catch (e) {
         console.error('Failed to save message log:', e);
     }

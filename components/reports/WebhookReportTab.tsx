@@ -46,7 +46,8 @@ export const WebhookReportTab: React.FC<WebhookReportTabProps> = ({ startDate, e
             t.date.substring(0, 10) >= startDate && 
             t.date.substring(0, 10) <= endDate &&
             t.type === TransactionType.PAYMENT &&
-            (t.description.startsWith('MBBank:') || 
+            (t.source === 'webhook' ||
+             t.description.startsWith('MBBank:') || 
              t.description.toLowerCase().includes('webhook') ||
              t.description.includes('Thanh toán HP tự động') ||
              (t.paymentMethod === 'transfer' && /:\s*Thanh toán HP/.test(t.description)))

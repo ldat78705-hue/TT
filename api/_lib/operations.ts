@@ -22,6 +22,62 @@ import { getMockDataState } from './mockData.js';
 
 const generateUniqueId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
 
+/**
+ * Recalculates invoice PAID/UNPAID statuses for a single student based on their wallet balance.
+ * Shared across regular operations and atomic webhook payments to guarantee identical billing behavior.
+ */
+export function recalculateStudentInvoicesForData(
+    students: AppData['students'],
+    invoices: AppData['invoices'],
+    studentId: string,
+    triggerDate?: string
+): void {
+    const student = students.find(s => s.id === studentId);
+    if (!student) return;
+
+    const studentInvoices = invoices.filter(inv => inv.studentId === studentId && inv.status !== 'CANCELLED');
+    studentInvoices.sort((a, b) => new Date(a.generatedDate).getTime() - new Date(b.generatedDate).getTime());
+
+    const totalActiveInvoiceAmount = studentInvoices.reduce((sum, inv) => sum + inv.amount, 0);
+    let availableFunds = student.balance + totalActiveInvoiceAmount;
+
+    // Pass 1: Deduct funds for already PAID invoices to lock in manual payments
+    for (const invoice of studentInvoices) {
+        if (invoice.status === 'PAID' && invoice.amount > 0) {
+            availableFunds -= invoice.amount;
+        }
+    }
+
+    // Pass 2: If availableFunds is negative, revoke PAID status from newest invoices until availableFunds >= 0
+    if (availableFunds < -100) { // allow small 100VND buffer
+        const reverseInvoices = [...studentInvoices].reverse();
+        for (const invoice of reverseInvoices) {
+            if (invoice.status === 'PAID' && invoice.amount > 0) {
+                invoice.status = 'UNPAID';
+                invoice.paidDate = null;
+                availableFunds += invoice.amount;
+                if (availableFunds >= -100) break;
+            }
+        }
+    }
+
+    // Pass 3: Distribute any remaining availableFunds to UNPAID invoices (older first)
+    for (const invoice of studentInvoices) {
+        if (invoice.amount === 0) {
+            if (invoice.status !== 'PAID') {
+                invoice.status = 'PAID';
+                invoice.paidDate = triggerDate || getVietnamTime();
+            }
+        } else if (invoice.status === 'UNPAID') {
+            if (availableFunds >= invoice.amount - 100) {
+                invoice.status = 'PAID';
+                invoice.paidDate = triggerDate || getVietnamTime();
+                availableFunds -= invoice.amount;
+            }
+        }
+    }
+}
+
 // This function takes the current data and an operation, and returns the new data state.
 // All logic is pure and operates on the provided data object.
 export function applyOperation(
@@ -31,53 +87,7 @@ export function applyOperation(
     const { op, payload } = operation;
 
     const recalculateStudentInvoices = (studentId: string, triggerDate?: string) => {
-        const student = data.students.find(s => s.id === studentId);
-        if (!student) return;
-
-        const studentInvoices = data.invoices.filter(inv => inv.studentId === studentId && inv.status !== 'CANCELLED');
-        studentInvoices.sort((a, b) => new Date(a.generatedDate).getTime() - new Date(b.generatedDate).getTime());
-
-        let totalActiveInvoiceAmount = studentInvoices.reduce((sum, inv) => sum + inv.amount, 0);
-        let availableFunds = student.balance + totalActiveInvoiceAmount;
-
-        // Pass 1: Deduct funds for already PAID invoices to lock in manual payments
-        for (const invoice of studentInvoices) {
-            if (invoice.status === 'PAID' && invoice.amount > 0) {
-                availableFunds -= invoice.amount;
-            }
-        }
-        
-        // Pass 2: If availableFunds is negative, we have PAID invoices that exceed actual cash.
-        // We must revoke PAID status from newest invoices until availableFunds >= 0.
-        if (availableFunds < -100) { // allow small 100VND buffer
-            // Reverse sort to revoke newest first
-            const reverseInvoices = [...studentInvoices].reverse();
-            for (const invoice of reverseInvoices) {
-                if (invoice.status === 'PAID' && invoice.amount > 0) {
-                    invoice.status = 'UNPAID';
-                    invoice.paidDate = null;
-                    availableFunds += invoice.amount;
-                    if (availableFunds >= -100) break;
-                }
-            }
-        }
-
-        // Pass 3: Distribute any remaining availableFunds to UNPAID invoices (older first)
-        for (const invoice of studentInvoices) {
-            if (invoice.amount === 0) {
-                if (invoice.status !== 'PAID') {
-                    invoice.status = 'PAID';
-                    invoice.paidDate = triggerDate || getVietnamTime();
-                }
-            } else if (invoice.status === 'UNPAID') {
-                if (availableFunds >= invoice.amount - 100) {
-                    invoice.status = 'PAID';
-                    invoice.paidDate = triggerDate || getVietnamTime();
-                    // Consume the funds so we can continue paying subsequent invoices if enough is left
-                    availableFunds -= invoice.amount;
-                }
-            }
-        }
+        recalculateStudentInvoicesForData(data.students, data.invoices, studentId, triggerDate);
     };
 
     switch (op) {
@@ -768,14 +778,25 @@ export function applyOperation(
 
         // TRANSACTIONS
         case 'addAdjustment': {
-            const { studentId, amount, date, description, type, paymentMethod } = payload;
+            const { studentId, amount, date, description, type, paymentMethod, webhookHash, externalTxnId, source } = payload;
             const finalAmount = type === 'CREDIT' ? amount : -amount;
             const student = data.students.find(s => s.id === studentId);
             if (student) {
                 student.balance += finalAmount;
                 recalculateStudentInvoices(student.id, date);
             }
-            data.transactions.push({ id: generateUniqueId('TRX'), studentId, date, type: type === 'CREDIT' ? TransactionType.PAYMENT : TransactionType.ADJUSTMENT_DEBIT, description, amount: finalAmount, paymentMethod: paymentMethod || 'transfer' });
+            data.transactions.push({
+                id: generateUniqueId('TRX'),
+                studentId,
+                date,
+                type: type === 'CREDIT' ? TransactionType.PAYMENT : TransactionType.ADJUSTMENT_DEBIT,
+                description,
+                amount: finalAmount,
+                paymentMethod: paymentMethod || 'transfer',
+                ...(webhookHash ? { webhookHash } : {}),
+                ...(externalTxnId ? { externalTxnId } : {}),
+                ...(source ? { source } : {}),
+            });
             break;
         }
         case 'addAdvancePayment': {

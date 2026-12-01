@@ -150,6 +150,9 @@ export interface Transaction {
     amount: number; // Positive for credits/payments, negative for debits/invoices
     relatedInvoiceId?: string;
     paymentMethod?: 'transfer' | 'cash';
+    webhookHash?: string; // SHA-256 hash of full webhook payload/SMS for permanent idempotency
+    externalTxnId?: string; // Unique bank transaction reference (FT..., ACSP/...) if available
+    source?: 'webhook' | 'manual';
 }
 
 

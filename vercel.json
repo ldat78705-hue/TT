@@ -4,6 +4,10 @@
       "maxDuration": 60,
       "includeFiles": "firebase-applet-config.json"
     },
+    "api/webhook.ts": {
+      "maxDuration": 60,
+      "includeFiles": "firebase-applet-config.json"
+    },
     "api/*.ts": {
       "includeFiles": "firebase-applet-config.json"
     }
