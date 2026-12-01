@@ -280,6 +280,46 @@ async function getMessageLogs(colName: string, month: string): Promise<MessageLo
     }
 }
 
+/**
+ * Loads progressReports from both legacy 'progressReports' doc and monthly shards ('progressReports_YYYY_MM')
+ * so score reports & auto-comment history work identically across un-sharded and sharded centers.
+ */
+export async function loadProgressReportsForScores(colName: string, targetMonth: string, priorMonthsCount = 6): Promise<any[]> {
+    const docIds: string[] = ['progressReports'];
+    const m = String(targetMonth || '').match(/^(\d{4})-(\d{2})/);
+    if (m) {
+        const baseYear = Number(m[1]);
+        const baseMonth = Number(m[2]);
+        for (let i = 0; i <= priorMonthsCount; i++) {
+            let y = baseYear;
+            let mo = baseMonth - i;
+            while (mo <= 0) {
+                mo += 12;
+                y -= 1;
+            }
+            docIds.push(`progressReports_${y}_${String(mo).padStart(2, '0')}`);
+        }
+    }
+
+    const snaps = await Promise.all(docIds.map(id => getDoc(doc(db, colName, id))));
+    const merged: any[] = [];
+    const seenIds = new Set<string>();
+    for (const snap of snaps) {
+        if (!snap.exists()) continue;
+        const arr = snap.data()?.data;
+        if (!Array.isArray(arr)) continue;
+        for (const item of arr) {
+            if (!item) continue;
+            if (item.id) {
+                if (seenIds.has(item.id)) continue;
+                seenIds.add(item.id);
+            }
+            merged.push(item);
+        }
+    }
+    return merged;
+}
+
 // ===== Main Handler =====
 export default async function handler(req: any, res: any) {
     if (req.method !== 'POST') {
@@ -1521,13 +1561,14 @@ export default async function handler(req: any, res: any) {
                     return res.status(400).json({ error: 'Thiếu classId hoặc tháng (YYYY-MM)' });
                 }
                 
-                // Load students and progressReports from Firestore
-                const studentsDoc = await getDoc(doc(db, colName, 'students'));
+                // Load students, classes, and progressReports (legacy + monthly shards + prior 11 months for full-year autoComment history)
+                const [studentsDoc, classesDoc, prData] = await Promise.all([
+                    getDoc(doc(db, colName, 'students')),
+                    getDoc(doc(db, colName, 'classes')),
+                    loadProgressReportsForScores(colName, scoreMonth, 11),
+                ]);
                 const studentsData: any[] = studentsDoc.exists() ? (studentsDoc.data()?.data || []) : [];
-                const classesDoc = await getDoc(doc(db, colName, 'classes'));
                 const classesData: any[] = classesDoc.exists() ? (classesDoc.data()?.data || []) : [];
-                const prDoc = await getDoc(doc(db, colName, 'progressReports'));
-                const prData: any[] = prDoc.exists() ? (prDoc.data()?.data || []) : [];
                 
                 const targetClass = classesData.find((c: any) => c.id === scoreClassId);
                 if (!targetClass) {
@@ -1785,10 +1826,11 @@ export default async function handler(req: any, res: any) {
                 }
                 
                 // Load data (students not needed — privacy-safe summary only uses scores)
-                const grpClassesDoc = await getDoc(doc(db, colName, 'classes'));
+                const [grpClassesDoc, grpPrData] = await Promise.all([
+                    getDoc(doc(db, colName, 'classes')),
+                    loadProgressReportsForScores(colName, grpScoreMonth, 0),
+                ]);
                 const grpClassesData: any[] = grpClassesDoc.exists() ? (grpClassesDoc.data()?.data || []) : [];
-                const grpPrDoc = await getDoc(doc(db, colName, 'progressReports'));
-                const grpPrData: any[] = grpPrDoc.exists() ? (grpPrDoc.data()?.data || []) : [];
                 
                 const grpTargetClass = grpClassesData.find((c: any) => c.id === grpScoreClassId);
                 if (!grpTargetClass) {

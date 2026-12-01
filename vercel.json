@@ -8,6 +8,18 @@
       "maxDuration": 60,
       "includeFiles": "firebase-applet-config.json"
     },
+    "api/data.ts": {
+      "maxDuration": 60,
+      "includeFiles": "firebase-applet-config.json"
+    },
+    "api/export.ts": {
+      "maxDuration": 60,
+      "includeFiles": "firebase-applet-config.json"
+    },
+    "api/centers.ts": {
+      "maxDuration": 60,
+      "includeFiles": "firebase-applet-config.json"
+    },
     "api/*.ts": {
       "includeFiles": "firebase-applet-config.json"
     }

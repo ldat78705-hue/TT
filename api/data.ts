@@ -1,6 +1,6 @@
 import type { AppData } from '../types.js';
 import { getMockDataState } from './_lib/mockData.js';
-import { applyOperation, recalculateStudentInvoicesForData } from './_lib/operations.js';
+import { applyOperation, recalculateStudentInvoicesForData, pruneAnnouncements } from './_lib/operations.js';
 import { getVietnamTime } from '../utils/date.js';
 import { verifyToken } from './_lib/jwt.js';
 import { UserRole, TransactionType } from '../types.js';
@@ -41,15 +41,15 @@ const BASE_COLLECTIONS = [
     'expenses', 'payrolls', 'announcements', 'settings', 'auditLogs', 'rooms', 'sendJobs'
 ] as const;
 
-const NON_SHARDED = ['students', 'teachers', 'staff', 'classes', 'progressReports', 'announcements', 'settings', 'auditLogs', 'rooms', 'sendJobs'];
-const SHARDED = ['attendance', 'invoices', 'transactions', 'income', 'expenses', 'payrolls'];
+const NON_SHARDED = ['students', 'teachers', 'staff', 'classes', 'announcements', 'settings', 'auditLogs', 'rooms', 'sendJobs'];
+const SHARDED = ['attendance', 'invoices', 'transactions', 'income', 'expenses', 'payrolls', 'progressReports'];
 
 function getShardKey(item: any, collectionName: string): string {
     try {
-        if (['transactions', 'income', 'expenses'].includes(collectionName)) {
+        if (['transactions', 'income', 'expenses', 'progressReports'].includes(collectionName)) {
             if (item.date) {
-                // Shard by MONTH for financial records
-                const match = item.date.match(/^(\d{4})-(\d{2})/);
+                // Shard by MONTH for financial & progress report records
+                const match = String(item.date).match(/^(\d{4})-(\d{2})/);
                 if (match) return `${collectionName}_${match[1]}_${match[2]}`;
             }
         } else if (collectionName === 'attendance') {
@@ -269,6 +269,7 @@ export async function getSplitData(centerId: string = '_legacy', forceRefresh = 
                 else if (id.startsWith('income_')) baseCol = 'income';
                 else if (id.startsWith('expenses_')) baseCol = 'expenses';
                 else if (id.startsWith('payrolls_')) baseCol = 'payrolls';
+                else if (id.startsWith('progressReports_')) baseCol = 'progressReports';
 
                 if (Array.isArray(docData)) {
                     if (!data[baseCol]) data[baseCol] = [];
@@ -685,7 +686,7 @@ function predictTargetShardKeys(payload: any, cols: string[], nowVN: string): st
         }
         keys.add(col); // Base un-sharded fallback doc if any
 
-        if (col === 'transactions' || col === 'invoices' || col === 'payrolls') {
+        if (col === 'transactions' || col === 'invoices' || col === 'payrolls' || col === 'progressReports') {
             recentMonths.forEach(ym => keys.add(`${col}_${ym.replace('-', '_')}`));
         }
         if ((col === 'income' || col === 'expenses') && payload?.date) {
@@ -695,7 +696,7 @@ function predictTargetShardKeys(payload: any, cols: string[], nowVN: string): st
             recentMonths.slice(0, 2).forEach(ym => keys.add(`${col}_${ym.replace('-', '_')}`));
         }
         if (payload?.date) {
-            if (col === 'transactions') keys.add(getShardKey({ date: payload.date }, 'transactions'));
+            if (col === 'transactions' || col === 'progressReports') keys.add(getShardKey({ date: payload.date }, col));
             if (col === 'invoices') keys.add(getShardKey({ month: String(payload.date).substring(0, 7) }, 'invoices'));
             if (col === 'attendance' && payload?.classId) {
                 keys.add(getShardKey({ date: payload.date, classId: payload.classId }, 'attendance'));
@@ -1400,7 +1401,7 @@ export async function addAnnouncementAtomic(
     await runTransaction(db, async (transaction) => {
         const snap = await transaction.get(annRef);
         const existing: any[] = snap.exists() ? (snap.data().data || []) : [];
-        committedList = [newAnn, ...existing];
+        committedList = pruneAnnouncements([newAnn, ...existing]);
         newSyncId = Date.now().toString() + '_' + Math.random().toString(36).substring(2);
         transaction.set(annRef, { data: committedList });
         transaction.set(doc(db, colName, '_sync'), { syncId: newSyncId, lastUpdatedAt: Date.now() });

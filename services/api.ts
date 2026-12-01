@@ -448,7 +448,8 @@ export async function queueRetryFailed(students: { studentId: string; name: stri
 }
 
 export async function uploadDebtImage(imageBase64: string, studentId: string, _studentName: string): Promise<{ success: boolean; imageUrl?: string; storagePath?: string; error?: string }> {
-    const imageId = `debt_${studentId}_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+    const safeStudent = String(studentId || 'student').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const imageId = `debt_${safeStudent}_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
     const response = await fetch('/api/debt-image', {
         method: 'POST',
         headers: getHeaders(),

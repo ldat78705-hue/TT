@@ -234,10 +234,18 @@ export default async function handler(req: any, res: any) {
                 
                 // Auto-backup before deleting
                 try {
-                    const NON_SHARDED_KEYS = ['students', 'teachers', 'staff', 'classes', 'rooms', 'settings', 'announcements', 'progressReports'];
+                    const NON_SHARDED_KEYS = ['students', 'teachers', 'staff', 'classes', 'rooms', 'settings', 'announcements'];
                     const backupPayload: Record<string, any> = {};
                     docsSnapshot.forEach(d => {
-                        if (NON_SHARDED_KEYS.includes(d.id)) backupPayload[d.id] = d.data().data;
+                        if (NON_SHARDED_KEYS.includes(d.id)) {
+                            backupPayload[d.id] = d.data().data;
+                        } else if (d.id === 'progressReports' || d.id.startsWith('progressReports_')) {
+                            const arr = d.data().data;
+                            if (Array.isArray(arr)) {
+                                if (!backupPayload.progressReports) backupPayload.progressReports = [];
+                                backupPayload.progressReports.push(...arr);
+                            }
+                        }
                     });
                     if (Object.keys(backupPayload).length > 0) {
                         const backupDocId = `_autobackup_delete_center_${Date.now()}`;
@@ -511,6 +519,7 @@ export default async function handler(req: any, res: any) {
                         else if (id.startsWith('income_')) baseCol = 'income';
                         else if (id.startsWith('expenses_')) baseCol = 'expenses';
                         else if (id.startsWith('payrolls_')) baseCol = 'payrolls';
+                        else if (id.startsWith('progressReports_')) baseCol = 'progressReports';
 
                         if (Array.isArray(docData)) {
                             if (!data[baseCol]) data[baseCol] = [];
@@ -547,8 +556,8 @@ export default async function handler(req: any, res: any) {
                 const slugs = Object.keys(centersData);
                 let restored = 0;
 
-                const SHARDED_COLS = ['attendance', 'invoices', 'transactions', 'income', 'expenses', 'payrolls'];
-                const NON_SHARDED_COLS = ['students', 'teachers', 'staff', 'classes', 'progressReports', 'announcements', 'settings', 'auditLogs', 'rooms'];
+                const SHARDED_COLS = ['attendance', 'invoices', 'transactions', 'income', 'expenses', 'payrolls', 'progressReports'];
+                const NON_SHARDED_COLS = ['students', 'teachers', 'staff', 'classes', 'announcements', 'settings', 'auditLogs', 'rooms'];
 
                 for (const slug of slugs) {
                     const colName = `center_${slug}`;
@@ -558,10 +567,18 @@ export default async function handler(req: any, res: any) {
                     // === SAFETY: Auto-backup before overwriting this center ===
                     try {
                         const existingSnapshot = await getDocs(collection(db, colName));
-                        const NON_SHARDED_KEYS = ['students', 'teachers', 'staff', 'classes', 'rooms', 'settings', 'announcements', 'progressReports'];
+                        const NON_SHARDED_KEYS = ['students', 'teachers', 'staff', 'classes', 'rooms', 'settings', 'announcements'];
                         const backupPayload: Record<string, any> = {};
                         existingSnapshot.forEach(d => {
-                            if (NON_SHARDED_KEYS.includes(d.id)) backupPayload[d.id] = d.data().data;
+                            if (NON_SHARDED_KEYS.includes(d.id)) {
+                                backupPayload[d.id] = d.data().data;
+                            } else if (d.id === 'progressReports' || d.id.startsWith('progressReports_')) {
+                                const arr = d.data().data;
+                                if (Array.isArray(arr)) {
+                                    if (!backupPayload.progressReports) backupPayload.progressReports = [];
+                                    backupPayload.progressReports.push(...arr);
+                                }
+                            }
                         });
                         if (Object.keys(backupPayload).length > 0) {
                             const backupDocId = `_autobackup_restore_all_${Date.now()}`;
@@ -627,8 +644,8 @@ export default async function handler(req: any, res: any) {
                         for (const item of items) {
                             let shardKey = col; // fallback
                             try {
-                                if (['transactions', 'income', 'expenses'].includes(col) && item.date) {
-                                    const match = item.date.match(/^(\d{4})-(\d{2})/);
+                                if (['transactions', 'income', 'expenses', 'progressReports'].includes(col) && item.date) {
+                                    const match = String(item.date).match(/^(\d{4})-(\d{2})/);
                                     if (match) shardKey = `${col}_${match[1]}_${match[2]}`;
                                 } else if (col === 'attendance' && item.date) {
                                     // Attendance: shard by MONTH + CLASS

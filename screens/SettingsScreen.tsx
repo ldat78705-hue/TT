@@ -1154,15 +1154,39 @@ const ZaloQRLogin: React.FC<{
 
     const hasSLL = !!(settings.sllBaseUrl && settings.sllApiKey);
 
-    // Check status on mount + auto refresh every 10s
+    // Check status on mount + auto refresh every 30s (only while tab is visible)
     React.useEffect(() => {
         if (!hasSLL) return;
-        checkStatus();
-        // Auto refresh status every 10 seconds  
-        autoRefreshRef.current = setInterval(checkStatus, 10000);
+
+        const startAutoRefresh = () => {
+            if (autoRefreshRef.current) return;
+            autoRefreshRef.current = setInterval(checkStatus, 30000);
+        };
+        const stopAutoRefresh = () => {
+            if (autoRefreshRef.current) {
+                clearInterval(autoRefreshRef.current);
+                autoRefreshRef.current = null;
+            }
+        };
+        const handleVisibilityChange = () => {
+            if (document.visibilityState === 'visible') {
+                checkStatus();
+                startAutoRefresh();
+            } else {
+                stopAutoRefresh();
+            }
+        };
+
+        if (document.visibilityState === 'visible') {
+            checkStatus();
+            startAutoRefresh();
+        }
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+
         return () => {
             if (pollRef.current) clearInterval(pollRef.current);
-            if (autoRefreshRef.current) clearInterval(autoRefreshRef.current);
+            stopAutoRefresh();
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
         };
     }, [settings.sllBaseUrl, settings.sllApiKey, settings.sllAccountId]);
 

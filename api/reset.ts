@@ -63,10 +63,16 @@ export default async function handler(req: any, res: any) {
             try {
                 const currentSnapshot = await getDocs(collection(db, colName));
                 const backupData: Record<string, any> = {};
-                const NON_SHARDED_KEYS = ['students', 'teachers', 'staff', 'classes', 'rooms', 'settings', 'announcements', 'progressReports'];
+                const NON_SHARDED_KEYS = ['students', 'teachers', 'staff', 'classes', 'rooms', 'settings', 'announcements'];
                 currentSnapshot.forEach(docSnap => {
                     if (NON_SHARDED_KEYS.includes(docSnap.id)) {
                         backupData[docSnap.id] = docSnap.data().data;
+                    } else if (docSnap.id === 'progressReports' || docSnap.id.startsWith('progressReports_')) {
+                        const arr = docSnap.data().data;
+                        if (Array.isArray(arr)) {
+                            if (!backupData.progressReports) backupData.progressReports = [];
+                            backupData.progressReports.push(...arr);
+                        }
                     }
                 });
                 const backupDocId = `_autobackup_reset_${Date.now()}`;

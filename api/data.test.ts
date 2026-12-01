@@ -130,7 +130,7 @@ vi.mock('firebase/firestore', () => ({
     }),
 }));
 
-import { executeOperationInternal, executeWebhookPaymentAtomic, invalidateCenterCache } from './data.js';
+import { executeOperationInternal, executeWebhookPaymentAtomic, invalidateCenterCache, getSplitData, addAnnouncementAtomic } from './data.js';
 
 function seedCenter(centerId: string) {
     const col = `center_${centerId}`;
@@ -316,5 +316,80 @@ describe('Atomic Firestore Concurrency (executeWebhookPaymentAtomic & executeOpe
 
         expect(fakeDbState.transactionRuns).toBe(1);
         expect(fakeDbState.docs.get('center_test_atomic/students').data).toHaveLength(2);
+    });
+
+    it('merges legacy progressReports doc with monthly shards, shards cleanly on write, and preserves score history on student ID change', async () => {
+        // Seed legacy un-sharded doc (as exists before Mức 1 deploy)
+        fakeDbState.docs.set('center_test_atomic/progressReports', {
+            data: [
+                { id: 'PR-OLD-1', classId: 'L1', studentId: 'HS079', date: '2026-10-15', score: 8.5, comments: 'Tốt', createdBy: 'GV1' },
+                { id: 'PR-OLD-2', classId: 'L1', studentId: 'HS017', date: '2026-11-10', score: 9.0, comments: 'Xuất sắc', createdBy: 'GV1' },
+            ],
+        });
+        invalidateCenterCache('test_atomic');
+
+        // 1. Initial read merges legacy doc cleanly
+        const loadedBefore = await getSplitData('test_atomic', true);
+        expect(loadedBefore.progressReports).toHaveLength(2);
+
+        // 2. Adding bulk reports for 2026-12 shards BOTH legacy and new reports without loss
+        const afterAdd = await executeOperationInternal(
+            {
+                op: 'addBulkProgressReports',
+                payload: {
+                    records: [
+                        { classId: 'L1', studentId: 'HS079', date: '2026-12-01', score: 9.5, comments: 'Tiến bộ', createdBy: 'GV1', examName: 'Giữa kỳ' },
+                    ],
+                },
+            },
+            'test_atomic'
+        );
+        expect(afterAdd.progressReports).toHaveLength(3);
+        expect(fakeDbState.docs.get('center_test_atomic/progressReports_2026_10').data).toHaveLength(1);
+        expect(fakeDbState.docs.get('center_test_atomic/progressReports_2026_11').data).toHaveLength(1);
+        expect(fakeDbState.docs.get('center_test_atomic/progressReports_2026_12').data).toHaveLength(1);
+        expect(fakeDbState.docs.get('center_test_atomic/progressReports').data).toEqual([]);
+
+        // 3. Updating student ID updates across ALL monthly shards
+        await executeOperationInternal(
+            {
+                op: 'updateStudent',
+                payload: {
+                    originalId: 'HS079',
+                    updatedStudent: { id: 'HS079_NEW', name: 'Nhi', balance: -450000, status: 'ACTIVE' },
+                    classIds: [],
+                },
+            },
+            'test_atomic'
+        );
+        expect(fakeDbState.docs.get('center_test_atomic/progressReports_2026_10').data[0].studentId).toBe('HS079_NEW');
+        expect(fakeDbState.docs.get('center_test_atomic/progressReports_2026_12').data[0].studentId).toBe('HS079_NEW');
+
+        // 4. Deleting report removes empty monthly shard doc cleanly
+        await executeOperationInternal(
+            { op: 'deleteProgressReport', payload: { reportId: 'PR-OLD-1' } },
+            'test_atomic'
+        );
+        expect(fakeDbState.docs.has('center_test_atomic/progressReports_2026_10')).toBe(false);
+        expect(fakeDbState.docs.get('center_test_atomic/progressReports_2026_12').data).toHaveLength(1);
+    });
+
+    it('caps auto webhook announcements at 150 inside addAnnouncementAtomic while keeping manual announcements intact', async () => {
+        const existing: any[] = [];
+        for (let i = 0; i < 150; i++) {
+            existing.push({ id: `WH-${i}`, title: `Pay ${i}`, content: 'ok', createdAt: '2026-11-30T10:00:00', createdBy: 'Hệ thống Webhook' });
+        }
+        existing.push({ id: 'MANUAL-KEEP', title: 'Nghỉ lễ', content: 'Thông báo quan trọng', createdAt: '2026-10-01T08:00:00', createdBy: 'Admin' });
+        fakeDbState.docs.set('center_test_atomic/announcements', { data: existing });
+
+        await addAnnouncementAtomic(
+            { title: 'New Webhook', content: '400k', targetAudience: 'MANAGEMENT', createdAt: '2026-12-01T12:00:00', createdBy: 'Hệ thống Webhook' },
+            'test_atomic'
+        );
+
+        const stored = fakeDbState.docs.get('center_test_atomic/announcements').data;
+        expect(stored.filter((a: any) => a.createdBy === 'Hệ thống Webhook')).toHaveLength(150);
+        expect(stored.some((a: any) => a.id === 'MANUAL-KEEP')).toBe(true);
+        expect(stored[0].title).toBe('New Webhook');
     });
 });

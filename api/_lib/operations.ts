@@ -22,6 +22,76 @@ import { getMockDataState } from './mockData.js';
 
 const generateUniqueId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
 
+const MAX_WEBHOOK_ANNOUNCEMENTS = 150;
+const MAX_SYSTEM_LEAVE_ANNOUNCEMENTS = 150;
+const MAX_MANUAL_ANNOUNCEMENTS = 200;
+const MAX_SEND_JOBS = 15;
+const FULL_MESSAGE_RECENT_JOBS = 2;
+const ACTIVE_JOB_WINDOW_MS = 2 * 60 * 60 * 1000; // 2 hours
+
+/**
+ * Caps announcement growth to stay safely under Firestore's 1 MiB document limit
+ * while keeping manual center announcements separate from auto-generated webhook floods.
+ */
+export function pruneAnnouncements<T extends { createdBy?: string }>(announcements: T[]): T[] {
+    if (!Array.isArray(announcements) || announcements.length === 0) return [];
+    let webhookCount = 0;
+    let systemLeaveCount = 0;
+    let manualCount = 0;
+    const result: T[] = [];
+
+    for (const item of announcements) {
+        if (!item) continue;
+        if (item.createdBy === 'Hệ thống Webhook') {
+            if (webhookCount >= MAX_WEBHOOK_ANNOUNCEMENTS) continue;
+            webhookCount++;
+        } else if (item.createdBy === 'Hệ thống') {
+            if (systemLeaveCount >= MAX_SYSTEM_LEAVE_ANNOUNCEMENTS) continue;
+            systemLeaveCount++;
+        } else {
+            if (manualCount >= MAX_MANUAL_ANNOUNCEMENTS) continue;
+            manualCount++;
+        }
+        result.push(item);
+    }
+    return result;
+}
+
+function isRecentActiveJob(job: { status?: string; createdAt?: string }, nowMs: number): boolean {
+    if (job.status !== 'queued' && job.status !== 'processing') return false;
+    if (!job.createdAt) return true;
+    const raw = String(job.createdAt).trim();
+    const hasTz = /(?:[Zz]|[+-]\d{2}:?\d{2})$/.test(raw);
+    const parsedMs = Date.parse(hasTz ? raw : `${raw}+07:00`);
+    if (!Number.isFinite(parsedMs)) return true;
+    return nowMs - parsedMs < ACTIVE_JOB_WINDOW_MS;
+}
+
+/**
+ * Keeps up to MAX_SEND_JOBS recent queue jobs and strips bulky rendered message bodies
+ * from older finished jobs while preserving all retry/log fields on active and latest runs.
+ */
+export function compactSendJobs<T extends { status?: string; createdAt?: string; results?: any[] }>(jobs: T[], nowMs = Date.now()): T[] {
+    if (!Array.isArray(jobs) || jobs.length === 0) return [];
+    return jobs.slice(0, MAX_SEND_JOBS).map((job, idx) => {
+        if (!job) return job;
+        const isActive = isRecentActiveJob(job, nowMs);
+        if (idx < FULL_MESSAGE_RECENT_JOBS || isActive || !Array.isArray(job.results)) {
+            return job;
+        }
+        let changed = false;
+        const compactedResults = job.results.map((r: any) => {
+            if (r && 'message' in r) {
+                changed = true;
+                const { message: _msg, ...rest } = r;
+                return rest;
+            }
+            return r;
+        });
+        return changed ? { ...job, results: compactedResults } : job;
+    });
+}
+
 /**
  * Recalculates invoice PAID/UNPAID statuses for a single student based on their wallet balance.
  * Shared across regular operations and atomic webhook payments to guarantee identical billing behavior.
@@ -469,6 +539,7 @@ export function applyOperation(
                         targetAudience: 'TEACHERS' as any,
                         classId: classId,
                     });
+                    data.announcements = pruneAnnouncements(data.announcements);
                 }
             }
             break;
@@ -1088,6 +1159,7 @@ export function applyOperation(
                 createdAt: getVietnamTime() 
             };
             data.announcements.unshift(newAnnouncement);
+            data.announcements = pruneAnnouncements(data.announcements);
             break;
         }
         case 'deleteAnnouncement': {
@@ -1239,8 +1311,7 @@ export function applyOperation(
         case 'addSendJob': {
             if (!data.sendJobs) data.sendJobs = [];
             data.sendJobs.unshift(payload);
-            // Keep max 50 jobs (auto-cleanup)
-            if (data.sendJobs.length > 50) data.sendJobs = data.sendJobs.slice(0, 50);
+            data.sendJobs = compactSendJobs(data.sendJobs);
             break;
         }
         case 'updateSendJob': {
@@ -1248,6 +1319,7 @@ export function applyOperation(
             const jobIdx = data.sendJobs.findIndex((j: any) => j.id === payload.id);
             if (jobIdx >= 0) {
                 data.sendJobs[jobIdx] = { ...data.sendJobs[jobIdx], ...payload };
+                data.sendJobs = compactSendJobs(data.sendJobs);
             }
             break;
         }
@@ -1281,6 +1353,7 @@ export function applyOperation(
             if (doneC >= cbJob.totalStudents) {
                 cbJob.status = failedC > 0 ? 'partial' : 'completed';
                 cbJob.completedAt = getVietnamTime();
+                data.sendJobs = compactSendJobs(data.sendJobs);
             } else {
                 cbJob.status = 'processing';
             }

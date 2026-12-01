@@ -178,7 +178,8 @@ export const ZaloSendModal: React.FC<ZaloSendModalProps> = ({ isOpen, onClose, s
                         await new Promise(resolve => setTimeout(resolve, 300));
                     }
                     const canvas = await window.html2canvas(noticeRef.current, { scale: 2.5, useCORS: true });
-                    const dataUrl = canvas.toDataURL('image/png');
+                    const { canvasToOptimizedDataUrl } = await import('../../utils/firebaseStorage');
+                    const dataUrl = canvasToOptimizedDataUrl(canvas);
                     // Upload ảnh lên storage
                     const { uploadDebtImage } = await import('../../services/api');
                     const uploadResult = await uploadDebtImage(dataUrl, student.id, student.name);

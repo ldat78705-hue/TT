@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { applyOperation } from './operations';
+import { applyOperation, pruneAnnouncements, compactSendJobs } from './operations';
 import { PersonStatus, FeeType, SalaryType, UserRole, AttendanceStatus, TransactionType, ExpenseCategory, IncomeCategory, ClassStatus } from '../../types';
 
 // Helper: create a clean base state for each test
@@ -496,5 +496,106 @@ describe('Staff Operations', () => {
             op: 'addStaff',
             payload: { id: 'NV001', name: 'Test', dob: '1985-03-10', phone: '0111', address: '', position: 'Test', status: PersonStatus.ACTIVE, role: UserRole.MANAGER },
         })).toThrow();
+    });
+});
+
+// =====================================================
+// SIZE CAPS: ANNOUNCEMENTS & SEND JOBS
+// =====================================================
+describe('Document Size Safeguards (Announcements & SendJobs)', () => {
+    let state: ReturnType<typeof createBaseState>;
+
+    beforeEach(() => {
+        state = createBaseState();
+    });
+
+    it('pruneAnnouncements: preserves manual announcements even when flooded with >150 webhook alerts', () => {
+        const list: any[] = [];
+        // 165 auto webhook announcements + 3 manual announcements interleaved
+        for (let i = 0; i < 80; i++) {
+            list.push({ id: `WH-${i}`, title: `Pay ${i}`, content: '...', createdAt: '2026-12-01T10:00:00', createdBy: 'Hệ thống Webhook' });
+        }
+        list.push({ id: 'MAN-1', title: 'Lịch nghỉ Tết', content: 'Quan trọng', createdAt: '2026-11-15T09:00:00', createdBy: 'Admin' });
+        for (let i = 80; i < 165; i++) {
+            list.push({ id: `WH-${i}`, title: `Pay ${i}`, content: '...', createdAt: '2026-11-01T10:00:00', createdBy: 'Hệ thống Webhook' });
+        }
+        list.push({ id: 'MAN-2', title: 'Khai giảng khóa mới', content: 'Ghim', createdAt: '2026-10-01T08:00:00', createdBy: 'GV Lan' });
+
+        const pruned = pruneAnnouncements(list);
+        expect(pruned.filter(a => a.createdBy === 'Hệ thống Webhook')).toHaveLength(150);
+        expect(pruned.some(a => a.id === 'MAN-1')).toBe(true);
+        expect(pruned.some(a => a.id === 'MAN-2')).toBe(true);
+        expect(pruned.some(a => a.id === 'WH-0')).toBe(true);
+        expect(pruned.some(a => a.id === 'WH-164')).toBe(false);
+    });
+
+    it('compactSendJobs: keeps max 15 jobs, preserves message on recent/active + 2 latest, compacts stale queued jobs (>2h), and preserves retry metadata', () => {
+        const now = Date.now();
+        const freshIso = new Date(now - 5 * 60 * 1000).toISOString();
+        // Naive VN string (no offset) 4 hours earlier in UTC+7 -> must always parse as VN +07:00
+        const staleNaiveVn = new Date(now - 4 * 60 * 60 * 1000 + 7 * 60 * 60 * 1000).toISOString().slice(0, 19);
+        const jobs: any[] = [];
+        for (let i = 0; i < 20; i++) {
+            jobs.push({
+                id: `job_${i}`,
+                createdAt: i === 5 ? freshIso : staleNaiveVn,
+                status: (i === 5 || i === 6) ? 'queued' : 'partial',
+                totalStudents: 2,
+                progress: { sent: 1, failed: 1, skipped: 0 },
+                results: [
+                    {
+                        studentId: 'HS001',
+                        studentName: 'An',
+                        parentName: 'PH An',
+                        phone: '0901',
+                        invoiceId: 'INV1',
+                        amount: 400000,
+                        className: 'Toán 8',
+                        invoiceMonth: '2026-11',
+                        message: `Tin nhắn rất dài cho học viên thứ ${i}`,
+                        status: 'failed',
+                        error: 'timeout',
+                    },
+                ],
+            });
+        }
+
+        const compacted = compactSendJobs(jobs, now);
+        expect(compacted).toHaveLength(15);
+        // Latest 2 jobs keep message
+        expect(compacted[0].results[0].message).toBeDefined();
+        expect(compacted[1].results[0].message).toBeDefined();
+        // Active recent job (<2h) at idx 5 keeps message
+        expect(compacted[5].results[0].message).toBeDefined();
+        // Stale queued job (>2h, leftover from queue_callback not flipping status) at idx 6 compacts message
+        expect(compacted[6].results[0].message).toBeUndefined();
+        // Finished older job at idx 2 drops message but preserves retry fields
+        expect(compacted[2].results[0].message).toBeUndefined();
+        expect(compacted[2].results[0].studentId).toBe('HS001');
+        expect(compacted[2].results[0].parentName).toBe('PH An');
+        expect(compacted[2].results[0].amount).toBe(400000);
+        expect(compacted[2].results[0].invoiceMonth).toBe('2026-11');
+        expect(compacted[2].results[0].className).toBe('Toán 8');
+    });
+
+    it('applyOperation addSendJob triggers compaction at 15 jobs cleanly', () => {
+        for (let i = 0; i < 18; i++) {
+            state = applyOperation(state, {
+                op: 'addSendJob',
+                payload: {
+                    id: `job_${i}`,
+                    status: 'completed',
+                    totalStudents: 1,
+                    skippedDuplicate: 0,
+                    progress: { sent: 1, failed: 0, skipped: 0 },
+                    results: [{ studentId: 'HS1', studentName: 'A', phone: '090', message: 'Long msg', status: 'sent' }],
+                    createdAt: '2026-12-01T10:00:00',
+                    createdBy: 'Admin',
+                },
+            }) as any;
+        }
+        expect((state as any).sendJobs).toHaveLength(15);
+        expect((state as any).sendJobs[0].results[0].message).toBe('Long msg');
+        expect((state as any).sendJobs[3].results[0].message).toBeUndefined();
     });
 });
