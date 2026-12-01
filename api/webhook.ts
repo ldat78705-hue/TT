@@ -78,6 +78,7 @@ async function logWebhookEvent(
         rawPreview?: string;
         rawHash?: string;
         externalTxnId?: string;
+        transactionId?: string;
     }
 ) {
     try {
@@ -95,6 +96,7 @@ async function logWebhookEvent(
         };
         if (extra?.rawHash) entry.rawHash = extra.rawHash;
         if (extra?.externalTxnId) entry.externalTxnId = extra.externalTxnId;
+        if (extra?.transactionId) entry.transactionId = extra.transactionId;
 
         await runTransaction(db, async (transaction) => {
             const snap = await transaction.get(docRef);
@@ -351,6 +353,7 @@ export default async function webhookHandler(req: any, res: any) {
                     rawPreview,
                     rawHash: dedupInfo.rawHash,
                     externalTxnId: dedupInfo.externalTxnId || undefined,
+                    transactionId: atomicResult.transactionId,
                 }
             );
 

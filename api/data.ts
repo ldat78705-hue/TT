@@ -1,6 +1,7 @@
 import type { AppData } from '../types.js';
 import { getMockDataState } from './_lib/mockData.js';
 import { applyOperation, recalculateStudentInvoicesForData } from './_lib/operations.js';
+import { getVietnamTime } from '../utils/date.js';
 import { verifyToken } from './_lib/jwt.js';
 import { UserRole, TransactionType } from '../types.js';
 import { initializeApp, getApps, getApp } from 'firebase/app';
@@ -651,30 +652,116 @@ function getAffectedCollections(opName: string): string[] | null {
     return map[opName] || null; // null = compare all (safe fallback for unknown ops)
 }
 
+const PROTECTED_DOC_PREFIXES = ['_messageLog', 'webhookLog', '_autobackup', '_queueProgress', '_webhookDedup'];
+
+/** Returns YYYY-MM strings for the given date's month plus `monthsBack` prior months. */
+function getRecentYearMonths(baseDateStr: string, monthsBack: number = 2): string[] {
+    const m = String(baseDateStr || '').match(/^(\d{4})-(\d{2})/);
+    const ref = m ? baseDateStr : getVietnamTime();
+    const year = Number(ref.substring(0, 4));
+    const month = Number(ref.substring(5, 7));
+    const out: string[] = [];
+    for (let i = 0; i <= monthsBack; i++) {
+        let y = year;
+        let mo = month - i;
+        while (mo <= 0) {
+            mo += 12;
+            y -= 1;
+        }
+        out.push(`${y}-${String(mo).padStart(2, '0')}`);
+    }
+    return out;
+}
+
+/** Predicts target shard keys that an operation may read/create so runTransaction reads them upfront. */
+function predictTargetShardKeys(payload: any, cols: string[], nowVN: string): string[] {
+    const keys = new Set<string>();
+    const recentMonths = getRecentYearMonths(nowVN, 2);
+
+    for (const col of cols) {
+        if (!SHARDED.includes(col)) {
+            keys.add(col);
+            continue;
+        }
+        keys.add(col); // Base un-sharded fallback doc if any
+
+        if (col === 'transactions' || col === 'invoices' || col === 'payrolls') {
+            recentMonths.forEach(ym => keys.add(`${col}_${ym.replace('-', '_')}`));
+        }
+        if ((col === 'income' || col === 'expenses') && payload?.date) {
+            keys.add(getShardKey({ date: payload.date }, col));
+        }
+        if ((col === 'income' || col === 'expenses')) {
+            recentMonths.slice(0, 2).forEach(ym => keys.add(`${col}_${ym.replace('-', '_')}`));
+        }
+        if (payload?.date) {
+            if (col === 'transactions') keys.add(getShardKey({ date: payload.date }, 'transactions'));
+            if (col === 'invoices') keys.add(getShardKey({ month: String(payload.date).substring(0, 7) }, 'invoices'));
+            if (col === 'attendance' && payload?.classId) {
+                keys.add(getShardKey({ date: payload.date, classId: payload.classId }, 'attendance'));
+            }
+        }
+        if (payload?.month && payload?.year) {
+            const ym = `${payload.year}_${String(payload.month).padStart(2, '0')}`;
+            if (col === 'invoices' || col === 'payrolls') keys.add(`${col}_${ym}`);
+        }
+        const items = Array.isArray(payload) ? payload : (Array.isArray(payload?.records) ? payload.records : null);
+        if (items) {
+            for (const item of items) {
+                keys.add(getShardKey(item, col));
+            }
+        }
+    }
+    return Array.from(keys);
+}
+
+/** Maps a shard doc key back to its base collection name. */
+function shardKeyToBaseCollection(key: string): string {
+    for (const col of SHARDED) {
+        if (key === col || key.startsWith(col + '_')) return col;
+    }
+    return key;
+}
+
 export async function executeOperationInternal(operation: { op: string, payload: any }, centerId: string = '_legacy') {
     await acquireLock(centerId);
     try {
         await authenticateServer();
         const cache = getCenterCache(centerId);
         const colName = getCollectionName(centerId);
-        const currentData = await getSplitData(centerId);
+
+        const FORCE_REFRESH_OPS = new Set([
+            'generateInvoices', 'generatePayrolls', 'recalculateAllInvoices',
+            'updateStudent', 'deleteStudent', 'updateTeacher', 'updateClass',
+            'clearCollections', 'clearAllTransactions', 'deleteTransaction',
+            'updateTransaction', 'cancelInvoice', 'updateInvoiceStatus',
+        ]);
+        let needFreshRead = FORCE_REFRESH_OPS.has(operation.op);
+        if (!needFreshRead && cache.cachedData) {
+            try {
+                const syncSnap = await getDoc(doc(db, colName, '_sync'));
+                const remoteSyncId = syncSnap.exists() ? (syncSnap.data()?.syncId || '') : '';
+                if (remoteSyncId && remoteSyncId !== cache.localSyncId) {
+                    needFreshRead = true;
+                }
+            } catch { /* ignore sync check error and let runTransaction read live shards */ }
+        }
+        const currentData = await getSplitData(centerId, needFreshRead);
 
         // === AUTO-BACKUP before destructive operations ===
         const DESTRUCTIVE_OPS = ['clearCollections', 'clearAllTransactions', 'deleteAttendanceByMonth'];
         if (DESTRUCTIVE_OPS.includes(operation.op)) {
             try {
-                const backupShards = shardAppData(currentData);
                 const backupTimestamp = Date.now();
                 const backupDocId = `_autobackup_${backupTimestamp}`;
-                // Save a compact snapshot of NON_SHARDED data (students, teachers, classes, etc.)
                 const NON_SHARDED_BACKUP = ['students', 'teachers', 'staff', 'classes', 'rooms', 'settings', 'announcements', 'progressReports'];
                 const backupData: Record<string, any> = {};
                 NON_SHARDED_BACKUP.forEach(col => {
                     backupData[col] = (currentData as any)[col];
                 });
-                await setDoc(doc(db, colName, backupDocId), { 
-                    data: backupData, 
-                    operation: operation.op, 
+                await setDoc(doc(db, colName, backupDocId), {
+                    data: backupData,
+                    operation: operation.op,
                     timestamp: backupTimestamp,
                     type: 'auto_backup'
                 });
@@ -684,74 +771,153 @@ export async function executeOperationInternal(operation: { op: string, payload:
             }
         }
 
-        const dataClone = structuredClone(currentData);
-        const updatedData = applyOperation(dataClone, operation);
-        const updatedShards = shardAppData(updatedData);
+        // Determine collections to mutate vs additional read-only collections that must be fresh in transaction
+        let affectedCollections = getAffectedCollections(operation.op);
+        if (operation.op === 'updateStudent' && operation.payload?.originalId === operation.payload?.updatedStudent?.id) {
+            // Renaming/editing profile without changing ID only touches students/classes (and invoices if name changed)
+            affectedCollections = ['students', 'classes', 'invoices'];
+        }
 
-        // Performance: Only compare shards that this operation could have changed
-        const affectedCollections = getAffectedCollections(operation.op);
+        const readDepsMap: Record<string, string[]> = {
+            recalculateAllInvoices: ['students'],
+            updateSingleAttendance: ['classes', 'students'],
+            deleteTeacher: ['payrolls', 'progressReports'],
+            addStudent: ['teachers', 'staff'],
+            addTeacher: ['staff', 'students'],
+            addStaff: ['teachers', 'students'],
+        };
+        const baseAffected = affectedCollections ? affectedCollections : [...BASE_COLLECTIONS];
+        const colsToLoadInTx = Array.from(new Set([...baseAffected, ...(readDepsMap[operation.op] || [])]));
 
-        const batch = writeBatch(db);
-        let hasChanges = false;
-        const pendingRawStringsUpdates: Record<string, string | null> = {};
-        
-        Object.keys(updatedShards).forEach(key => {
-            // Skip shards that couldn't have been affected by this operation
-            if (affectedCollections && !affectedCollections.some(col => key === col || key.startsWith(col + '_'))) {
-                return;
+        const nowVN = getVietnamTime();
+        const existingShardKeys = Object.keys(cache.rawShardStrings).filter(k =>
+            k !== '_sync' &&
+            !PROTECTED_DOC_PREFIXES.some(prefix => k.startsWith(prefix)) &&
+            colsToLoadInTx.some(col => k === col || k.startsWith(col + '_'))
+        );
+        const predictedKeys = predictTargetShardKeys(operation.payload, colsToLoadInTx, nowVN);
+        const txShardKeys = Array.from(new Set([...existingShardKeys, ...predictedKeys]));
+
+        const isAffectedKey = (key: string): boolean => {
+            if (key === '_sync' || PROTECTED_DOC_PREFIXES.some(prefix => key.startsWith(prefix))) return false;
+            if (!affectedCollections) return true;
+            return affectedCollections.some(col => key === col || key.startsWith(col + '_'));
+        };
+
+        let domainError: Error | null = null;
+        let committedUpdatedData: Omit<AppData, 'loading'> | null = null;
+        let committedSyncId = '';
+        let committedChanges: Record<string, string | null> = {};
+        let committedHasChanges = false;
+
+        await runTransaction(db, async (transaction) => {
+            domainError = null;
+            committedHasChanges = false;
+            committedChanges = {};
+
+            // 1. READ-BEFORE-WRITE: fetch latest versions of all relevant shards atomically
+            const refs = txShardKeys.map(key => ({ key, baseCol: shardKeyToBaseCollection(key), ref: doc(db, colName, key) }));
+            const snaps = await Promise.all(refs.map(r => transaction.get(r.ref)));
+
+            const txData = structuredClone(currentData);
+            const txBeforeRawStrings: Record<string, string | undefined> = {};
+            const shardedBuckets: Record<string, any[]> = {};
+            for (const col of colsToLoadInTx) {
+                if (SHARDED.includes(col)) shardedBuckets[col] = [];
             }
-            const oldStr = cache.rawShardStrings[key];
-            const newStr = JSON.stringify(updatedShards[key]);
-            if (oldStr !== newStr) {
-                batch.set(doc(db, colName, key), { data: updatedShards[key] });
-                hasChanges = true;
-                pendingRawStringsUpdates[key] = newStr;
-            }
-        });
 
-        // Only check deletions for affected collections
-        // IMPORTANT: Never delete documents that are NOT managed by the sharding system
-        // (e.g. _messageLog_*, webhookLogs, auditLogs stored separately, etc.)
-        const PROTECTED_PREFIXES = ['_messageLog', 'webhookLog', '_autobackup', '_queueProgress', '_webhookDedup'];
-        Object.keys(cache.rawShardStrings).forEach(key => {
-            if (key === '_sync') return;
-            // Never delete protected documents (message logs, webhook logs, etc.)
-            if (PROTECTED_PREFIXES.some(prefix => key.startsWith(prefix))) return;
-            if (updatedShards[key] === undefined) {
-                if (affectedCollections && !affectedCollections.some(col => key === col || key.startsWith(col + '_'))) {
-                    return;
+            refs.forEach((item, idx) => {
+                const snap = snaps[idx];
+                const rawDocData = snap.exists() ? snap.data()?.data : undefined;
+                if (snap.exists() && rawDocData !== undefined) {
+                    txBeforeRawStrings[item.key] = JSON.stringify(rawDocData);
                 }
-                batch.delete(doc(db, colName, key));
-                hasChanges = true;
-                pendingRawStringsUpdates[key] = null;
-            }
-        });
+                if (NON_SHARDED.includes(item.baseCol)) {
+                    if (snap.exists() && rawDocData !== undefined) {
+                        (txData as any)[item.baseCol] = rawDocData;
+                    } else if (item.baseCol !== 'settings') {
+                        (txData as any)[item.baseCol] = [];
+                    }
+                } else if (SHARDED.includes(item.baseCol)) {
+                    if (snap.exists() && Array.isArray(rawDocData)) {
+                        shardedBuckets[item.baseCol].push(...rawDocData);
+                    }
+                }
+            });
 
-        if (hasChanges) {
-            const newSyncId = Date.now().toString() + '_' + Math.random().toString(36).substring(2);
-            batch.set(doc(db, colName, '_sync'), { syncId: newSyncId, lastUpdatedAt: Date.now() });
-            
-            cache.cachedData = updatedData;
-            cache.localSyncId = newSyncId;
-            
+            for (const col of colsToLoadInTx) {
+                if (SHARDED.includes(col)) {
+                    (txData as any)[col] = shardedBuckets[col];
+                }
+            }
+
+            // 2. Apply business operation cleanly on latest transactional snapshot
+            let updatedData: Omit<AppData, 'loading'>;
             try {
-                await batch.commit();
-                Object.keys(pendingRawStringsUpdates).forEach(key => {
-                    const val = pendingRawStringsUpdates[key];
-                    if (val === null) delete cache.rawShardStrings[key];
-                    else cache.rawShardStrings[key] = val;
-                });
-                if (operation.op === 'clearAllTransactions') {
-                    await clearWebhookDedupStore(centerId).catch(err => {
-                        console.error('Failed to clear webhook dedup store:', err);
-                    });
+                updatedData = applyOperation(txData, operation);
+            } catch (appErr: any) {
+                domainError = appErr instanceof Error ? appErr : new Error(String(appErr));
+                return; // Abort transaction cleanly without retrying validation errors
+            }
+
+            const updatedShards = shardAppData(updatedData);
+            const pendingChanges: Record<string, string | null> = {};
+            let hasChanges = false;
+
+            Object.keys(updatedShards).forEach(key => {
+                if (!isAffectedKey(key)) return;
+                const val = updatedShards[key];
+                const beforeStr = txBeforeRawStrings[key];
+                // Avoid writing empty base collection placeholder if it didn't previously exist
+                if (beforeStr === undefined && Array.isArray(val) && val.length === 0) return;
+                const newStr = JSON.stringify(val);
+                if (beforeStr !== newStr) {
+                    transaction.set(doc(db, colName, key), { data: val });
+                    hasChanges = true;
+                    pendingChanges[key] = newStr;
                 }
-            } catch (err) {
-                cache.cachedData = null; 
-                throw err;
+            });
+
+            Object.keys(txBeforeRawStrings).forEach(key => {
+                if (!isAffectedKey(key)) return;
+                if (updatedShards[key] === undefined) {
+                    transaction.delete(doc(db, colName, key));
+                    hasChanges = true;
+                    pendingChanges[key] = null;
+                }
+            });
+
+            if (hasChanges) {
+                const newSyncId = Date.now().toString() + '_' + Math.random().toString(36).substring(2);
+                transaction.set(doc(db, colName, '_sync'), { syncId: newSyncId, lastUpdatedAt: Date.now() });
+                committedSyncId = newSyncId;
+            }
+
+            committedHasChanges = hasChanges;
+            committedChanges = pendingChanges;
+            committedUpdatedData = updatedData;
+        });
+
+        if (domainError) {
+            throw domainError;
+        }
+
+        if (committedHasChanges) {
+            cache.cachedData = committedUpdatedData;
+            if (committedSyncId) cache.localSyncId = committedSyncId;
+            Object.keys(committedChanges).forEach(key => {
+                const val = committedChanges[key];
+                if (val === null) delete cache.rawShardStrings[key];
+                else cache.rawShardStrings[key] = val;
+            });
+            if (operation.op === 'clearAllTransactions') {
+                await clearWebhookDedupStore(centerId).catch(err => {
+                    console.error('Failed to clear webhook dedup store:', err);
+                });
             }
         }
-        return applySmartWindowFilter(updatedData);
+
+        return applySmartWindowFilter(committedUpdatedData || currentData);
     } finally {
         releaseLock(centerId);
     }
@@ -999,9 +1165,9 @@ export async function executeWebhookPaymentAtomic(
     } = input;
 
     const txShardKey = getShardKey({ date }, 'transactions');
-    const currentInvShardKey = getShardKey({ month: date.substring(0, 7) }, 'invoices');
+    const recentInvShardKeys = getRecentYearMonths(date, 2).map(ym => getShardKey({ month: ym }, 'invoices'));
     const monthShardKeys = studentInvoiceMonths.map(m => getShardKey({ month: m }, 'invoices'));
-    const uniqueInvShardKeys = Array.from(new Set([...monthShardKeys, currentInvShardKey].filter(Boolean)));
+    const uniqueInvShardKeys = Array.from(new Set([...monthShardKeys, ...recentInvShardKeys].filter(Boolean)));
 
     const rawDedupRef = doc(db, colName, 'webhookLogs', 'dedup', rawHash);
     const bankTxnDedupRef = bankTxnHash ? doc(db, colName, 'webhookLogs', 'dedup', bankTxnHash) : null;

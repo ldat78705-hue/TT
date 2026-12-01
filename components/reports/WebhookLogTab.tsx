@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { Table, SortConfig, Column } from '../common/Table';
 import { Pagination } from '../common/Pagination';
+import { useData } from '../../hooks/useDataContext';
 
 const ITEMS_PER_PAGE = 20;
 
@@ -11,6 +12,27 @@ interface WebhookLogEntry {
     studentId: string;
     details: string;
     amount: number;
+    transactionId?: string;
+    rawHash?: string;
+}
+
+/** Converts UTC ISO timestamps to Asia/Ho_Chi_Minh YYYY-MM-DD so 00:00–06:59 ICT matches reports. */
+function toVietnamDateKey(ts: string | null | undefined): string {
+    if (!ts) return '';
+    if (ts.includes('Z') || /[+-]\d{2}:\d{2}$/.test(ts)) {
+        try {
+            const d = new Date(ts);
+            if (!isNaN(d.getTime())) {
+                return new Intl.DateTimeFormat('en-CA', {
+                    timeZone: 'Asia/Ho_Chi_Minh',
+                    year: 'numeric',
+                    month: '2-digit',
+                    day: '2-digit',
+                }).format(d);
+            }
+        } catch {}
+    }
+    return ts.substring(0, 10);
 }
 
 function getStatusBadge(status: WebhookLogEntry['status']) {
@@ -39,6 +61,7 @@ interface WebhookLogTabProps {
 }
 
 export const WebhookLogTab: React.FC<WebhookLogTabProps> = ({ startDate, endDate }) => {
+    const { state } = useData();
     const [allLogs, setAllLogs] = useState<WebhookLogEntry[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -46,6 +69,33 @@ export const WebhookLogTab: React.FC<WebhookLogTabProps> = ({ startDate, endDate
     const [statusFilter, setStatusFilter] = useState<string>('all');
     const [searchQuery, setSearchQuery] = useState('');
     const [sortConfig, setSortConfig] = useState<SortConfig<WebhookLogEntry> | null>({ key: 'timestamp', direction: 'descending' });
+
+    const { txIds, txHashes, smartCutoffDate } = useMemo(() => {
+        const ids = new Set<string>();
+        const hashes = new Set<string>();
+        for (const t of state.transactions || []) {
+            if (t?.id) ids.add(t.id);
+            if ((t as any)?.webhookHash) hashes.add((t as any).webhookHash);
+        }
+        const cutoff = new Date();
+        cutoff.setMonth(cutoff.getMonth() - 11);
+        return {
+            txIds: ids,
+            txHashes: hashes,
+            smartCutoffDate: cutoff.toISOString().substring(0, 10),
+        };
+    }, [state.transactions]);
+
+    const getReconcileStatus = useCallback((entry: WebhookLogEntry): 'matched' | 'missing' | null => {
+        if (entry.status !== 'success') return null;
+        if (!entry.transactionId && !entry.rawHash) return null;
+        const vnDate = toVietnamDateKey(entry.timestamp);
+        if (vnDate && vnDate < smartCutoffDate) return null;
+        if ((entry.transactionId && txIds.has(entry.transactionId)) || (entry.rawHash && txHashes.has(entry.rawHash))) {
+            return 'matched';
+        }
+        return 'missing';
+    }, [txIds, txHashes, smartCutoffDate]);
 
     const fetchLogs = useCallback(async () => {
         setLoading(true);
@@ -78,10 +128,10 @@ export const WebhookLogTab: React.FC<WebhookLogTabProps> = ({ startDate, endDate
 
     useEffect(() => { fetchLogs(); }, [fetchLogs]);
 
-    // Logs filtered by date + search only (for stats cards)
+    // Logs filtered by Vietnam date + search only (for stats cards)
     const dateFilteredLogs = useMemo(() => {
         return allLogs.filter((entry) => {
-            const dateStr = entry.timestamp?.substring(0, 10) || '';
+            const dateStr = toVietnamDateKey(entry.timestamp);
             const inRange = dateStr >= startDate && dateStr <= endDate;
             const matchSearch = !searchQuery || 
                 entry.details.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -89,6 +139,10 @@ export const WebhookLogTab: React.FC<WebhookLogTabProps> = ({ startDate, endDate
             return inRange && matchSearch;
         });
     }, [allLogs, startDate, endDate, searchQuery]);
+
+    const missingLedgerCount = useMemo(() => {
+        return dateFilteredLogs.filter((entry) => getReconcileStatus(entry) === 'missing').length;
+    }, [dateFilteredLogs, getReconcileStatus]);
 
     // Logs filtered by date + search + status (for table)
     const webhookLogs = useMemo(() => {
@@ -128,7 +182,24 @@ export const WebhookLogTab: React.FC<WebhookLogTabProps> = ({ startDate, endDate
         },
         {
             header: 'Trạng thái',
-            accessor: (row: WebhookLogEntry) => getStatusBadge(row.status),
+            accessor: (row: WebhookLogEntry) => {
+                const reconcile = getReconcileStatus(row);
+                return (
+                    <div className="flex flex-wrap items-center gap-1">
+                        {getStatusBadge(row.status)}
+                        {reconcile === 'matched' && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300" title={`Đã đối soát khớp giao dịch ${row.transactionId || ''}`}>
+                                ✓ Khớp sổ
+                            </span>
+                        )}
+                        {reconcile === 'missing' && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300" title="Log ghi thành công nhưng không thấy giao dịch này trong sổ (có thể đã xóa thủ công hoặc lỗi đồng bộ)">
+                                ⚠️ Chưa thấy trên sổ GD
+                            </span>
+                        )}
+                    </div>
+                );
+            },
         },
         {
             header: 'Mã HS',
@@ -208,6 +279,12 @@ export const WebhookLogTab: React.FC<WebhookLogTabProps> = ({ startDate, endDate
                     🔄
                 </button>
             </div>
+
+            {missingLedgerCount > 0 && (
+                <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200">
+                    ⚠️ Phát hiện <strong>{missingLedgerCount}</strong> giao dịch có log thành công nhưng không thấy trong Sổ giao dịch (có thể đã bị xóa thủ công trước đó hoặc chưa đồng bộ — vui lòng kiểm tra tab <em>Thanh toán tự động</em> / <em>Học viên</em>).
+                </div>
+            )}
 
             {/* Table */}
             {paginatedLogs.length > 0 ? (

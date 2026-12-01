@@ -161,6 +161,7 @@ describe('webhookHandler E2E Deduplication', () => {
         expect(mockState.splitData.transactions).toHaveLength(1);
         expect(mockState.splitData.students[0].balance).toBe(0);
         expect(mockState.sendViaSLLCount).toBe(1);
+        expect(mockState.webhookLogs[0].transactionId).toBe('TRX-1');
 
         // 2nd arrival: T = 12:37:50 (+18 min, different wrapper timestamp, same SMS content)
         const res2 = createMockRes();
