@@ -11,11 +11,11 @@ vi.mock('firebase/app', () => ({
     getApp: vi.fn(() => ({})),
 }));
 
-vi.mock('./_lib/serverAuth.js', () => ({
+vi.mock('../_lib/serverAuth.js', () => ({
     authenticateServer: vi.fn(async () => {}),
 }));
 
-vi.mock('./_lib/jwt.js', () => ({
+vi.mock('../_lib/jwt.js', () => ({
     verifyToken: vi.fn(async () => mockState.tokenPayload),
 }));
 
@@ -39,8 +39,8 @@ vi.mock('firebase/firestore', () => ({
     }),
 }));
 
-import debtImageHandler from './debt-image.js';
-import { UserRole } from '../types.js';
+import debtImageHandler from '../debt-image.js';
+import { UserRole } from '../../types.js';
 
 function createMockRes() {
     const res: any = {

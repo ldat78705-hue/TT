@@ -70,8 +70,8 @@ export const WebhookReportTab: React.FC<WebhookReportTabProps> = ({ startDate, e
             await updateSettings({
                 ...settings,
                 webhookZaloGroupEnabled: groupEnabled && !!trimmedId,
-                webhookZaloGroupId: trimmedId || undefined,
-                webhookZaloGroupName: trimmedId ? (groupName.trim() || undefined) : undefined,
+                webhookZaloGroupId: trimmedId,
+                webhookZaloGroupName: trimmedId ? groupName.trim() : '',
             });
             showToast(
                 groupEnabled && trimmedId

@@ -25,11 +25,11 @@ vi.mock('firebase/app', () => ({
     getApp: vi.fn(() => ({})),
 }));
 
-vi.mock('./_lib/serverAuth.js', () => ({
+vi.mock('../_lib/serverAuth.js', () => ({
     authenticateServer: vi.fn(async () => {}),
 }));
 
-vi.mock('./_lib/jwt.js', () => ({
+vi.mock('../_lib/jwt.js', () => ({
     verifyToken: vi.fn(async () => null),
 }));
 
@@ -130,7 +130,7 @@ vi.mock('firebase/firestore', () => ({
     }),
 }));
 
-import { executeOperationInternal, executeWebhookPaymentAtomic, invalidateCenterCache, getSplitData, addAnnouncementAtomic } from './data.js';
+import { executeOperationInternal, executeWebhookPaymentAtomic, invalidateCenterCache, getSplitData, addAnnouncementAtomic } from '../data.js';
 
 function seedCenter(centerId: string) {
     const col = `center_${centerId}`;

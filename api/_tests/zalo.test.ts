@@ -10,15 +10,15 @@ vi.mock('firebase/app', () => ({
     getApp: vi.fn(() => ({})),
 }));
 
-vi.mock('./_lib/serverAuth.js', () => ({
+vi.mock('../_lib/serverAuth.js', () => ({
     authenticateServer: vi.fn(async () => {}),
 }));
 
-vi.mock('./_lib/jwt.js', () => ({
+vi.mock('../_lib/jwt.js', () => ({
     verifyToken: vi.fn(async () => null),
 }));
 
-vi.mock('./data.js', () => ({
+vi.mock('../data.js', () => ({
     getSplitData: vi.fn(),
     executeOperationInternal: vi.fn(),
 }));
@@ -38,7 +38,7 @@ vi.mock('firebase/firestore', () => ({
     deleteField: vi.fn(),
 }));
 
-import { loadProgressReportsForScores } from './zalo.js';
+import { loadProgressReportsForScores } from '../zalo.js';
 
 describe('loadProgressReportsForScores (legacy + sharded scores)', () => {
     beforeEach(() => {

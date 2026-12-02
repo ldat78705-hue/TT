@@ -33,7 +33,7 @@ const mockState = vi.hoisted(() => ({
     savedMessageBatches: [] as any[][],
 }));
 
-vi.mock('./data.js', () => ({
+vi.mock('../data.js', () => ({
     getFirestoreDb: () => ({}),
     getCollectionNameFromCenterId: (c: string) => (c === '_legacy' ? 'db_core_v2_secure_9a8b7c6d5e4f3g2h1' : `center_${c}`),
     getSplitData: vi.fn(async () => mockState.splitData),
@@ -75,7 +75,7 @@ vi.mock('./data.js', () => ({
     }),
 }));
 
-vi.mock('./_lib/serverAuth.js', () => ({
+vi.mock('../_lib/serverAuth.js', () => ({
     authenticateServer: vi.fn(async () => {}),
 }));
 
@@ -110,7 +110,7 @@ vi.mock('firebase/firestore', () => ({
     }),
 }));
 
-vi.mock('./zalo.js', () => ({
+vi.mock('../zalo.js', () => ({
     getValidAccessToken: vi.fn(),
     processTemplate: vi.fn((tpl: string, vars: any) =>
         tpl.replace('{studentName}', vars.studentName).replace('{amount}', vars.amount).replace('{centerName}', vars.centerName)
@@ -135,7 +135,7 @@ vi.mock('./zalo.js', () => ({
     normalizePhone: vi.fn((p: string) => p),
 }));
 
-import webhookHandler from './webhook.js';
+import webhookHandler from '../webhook.js';
 
 function createMockRes() {
     const res: any = { statusCode: 200, body: null };
@@ -312,5 +312,44 @@ describe('webhookHandler E2E Deduplication', () => {
         expect(resFail.body.zaloGroupConfirm).toBe('failed');
         expect(resFail.body.zaloGroupError).toBe('Zalo group unreachable');
         expect(mockState.splitData.transactions).toHaveLength(2);
+    });
+
+    it('uses freshData.settings rather than stale cached settings when sending Zalo group notice', async () => {
+        const { getSplitData } = await import('../data.js');
+        const mockedGetSplit = vi.mocked(getSplitData);
+
+        const freshDataSnapshot = {
+            ...mockState.splitData,
+            settings: {
+                ...mockState.splitData.settings,
+                webhookZaloGroupEnabled: true,
+                webhookZaloGroupId: 'grp-fresh-999',
+                webhookZaloGroupName: 'Nhóm Mới Cập Nhật',
+            },
+        };
+        // First read (cached): group disabled / old ID; second read (forceRefresh=true): updated group ID
+        mockedGetSplit
+            .mockResolvedValueOnce({
+                ...mockState.splitData,
+                settings: {
+                    ...mockState.splitData.settings,
+                    webhookZaloGroupEnabled: false,
+                    webhookZaloGroupId: 'grp-stale-000',
+                    webhookZaloGroupName: 'Nhóm Cũ',
+                },
+            } as any)
+            .mockResolvedValueOnce(freshDataSnapshot as any);
+
+        const smsFresh = 'Thông báo biến động số dư TK 88xxx688 |GD: +500,000VND 02/12/26 20:00 |ND: HOC PHI HS219 777888';
+        const res = createMockRes();
+        await webhookHandler(
+            { method: 'POST', url: '/api/webhook?center=c1', headers: { host: 'localhost' }, body: { text: smsFresh } },
+            res
+        );
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.zaloGroupConfirm).toBe('sent');
+        expect(mockState.sendGroupCalls).toHaveLength(1);
+        expect(mockState.sendGroupCalls[0].groupId).toBe('grp-fresh-999');
     });
 });

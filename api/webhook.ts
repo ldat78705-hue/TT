@@ -379,6 +379,8 @@ export default async function webhookHandler(req: any, res: any) {
             let zaloGroupConfirmError = '';
             try {
                 const { getValidAccessToken, processTemplate, sendZaloMessage, isSLLChannel, getSLLConfig, sendViaSLL, sendGroupViaSLL, saveMessageLog, normalizePhone } = await import('./zalo.js');
+                // Ưu tiên settings từ freshData (vừa đọc mới từ DB) để tránh lệch RAM cache giữa 2 serverless instance
+                const activeSettings = freshData.settings || settings;
                 const studentClasses = (freshData.classes || []).filter((c: any) => (c.studentIds || []).includes(studentId));
                 const className = studentClasses.map((c: any) => c.name).join(', ');
                 const msgLogColName = getCollectionNameFromCenterId(centerId);
@@ -388,18 +390,18 @@ export default async function webhookHandler(req: any, res: any) {
 
                 // Phần 1: Gửi xác nhận cho PHHS (cô lập lỗi để không chặn gửi nhóm)
                 try {
-                    const template = settings.messageTemplates?.paymentConfirm ||
+                    const template = activeSettings.messageTemplates?.paymentConfirm ||
                         'Anh/Chị phụ huynh con {studentName} thân mến,\n{centerName} xác nhận đã nhận học phí {amount} của con {studentName}.\nCảm ơn Anh/Chị đã đóng học phí đúng hạn!\nChúc con học tập tốt ạ.';
                     const message = processTemplate(template, {
                         parentName: studentObj?.parentName || 'Phụ huynh',
                         studentName: studentName,
                         amount: `${amount.toLocaleString('vi-VN')}đ`,
-                        centerName: settings.name || 'Trung tâm',
+                        centerName: activeSettings.name || 'Trung tâm',
                     });
 
-                    if (isSLLChannel(settings)) {
+                    if (isSLLChannel(activeSettings)) {
                         if (parentPhone) {
-                            const sll = getSLLConfig(settings);
+                            const sll = getSLLConfig(activeSettings);
                             if (sll.apiKey && sll.accountId) {
                                 attemptedSllToParent = true;
                                 const phone = normalizePhone(parentPhone);
@@ -427,8 +429,8 @@ export default async function webhookHandler(req: any, res: any) {
                             zaloConfirmStatus = 'skipped';
                             zaloConfirmError = 'Chưa có SĐT phụ huynh';
                         }
-                    } else if (settings.zaloOaEnabled && studentObj?.zaloUserId) {
-                        const tokenResult = await getValidAccessToken(centerId, settings);
+                    } else if (activeSettings.zaloOaEnabled && studentObj?.zaloUserId) {
+                        const tokenResult = await getValidAccessToken(centerId, activeSettings);
                         const oaResult = await sendZaloMessage(tokenResult.accessToken, studentObj.zaloUserId, message);
                         const oaOk = !oaResult.error;
                         zaloConfirmStatus = oaOk ? 'sent' : 'failed';
@@ -448,7 +450,7 @@ export default async function webhookHandler(req: any, res: any) {
                         });
                     } else {
                         zaloConfirmStatus = 'skipped';
-                        zaloConfirmError = !settings.zaloOaEnabled ? 'OA chưa bật' : 'Chưa có Zalo userId';
+                        zaloConfirmError = !activeSettings.zaloOaEnabled ? 'OA chưa bật' : 'Chưa có Zalo userId';
                     }
                 } catch (parentZaloErr: any) {
                     zaloConfirmStatus = 'error';
@@ -458,10 +460,10 @@ export default async function webhookHandler(req: any, res: any) {
                 }
 
                 // Phần 2: Tự động gửi vào nhóm Zalo chốt học phí (nếu được bật & cấu hình Group ID)
-                const targetGroupId = String(settings.webhookZaloGroupId || '').trim();
-                if (settings.webhookZaloGroupEnabled && targetGroupId) {
-                    if (isSLLChannel(settings)) {
-                        const sll = getSLLConfig(settings);
+                const targetGroupId = String(activeSettings.webhookZaloGroupId || '').trim();
+                if (activeSettings.webhookZaloGroupEnabled && targetGroupId) {
+                    if (isSLLChannel(activeSettings)) {
+                        const sll = getSLLConfig(activeSettings);
                         if (sll.apiKey && sll.accountId) {
                             try {
                                 if (attemptedSllToParent) {
@@ -483,7 +485,7 @@ export default async function webhookHandler(req: any, res: any) {
                                     type: 'group',
                                     channel: 'sll',
                                     studentName: studentName || '',
-                                    parentName: String(settings.webhookZaloGroupName || 'Nhóm chốt HP'),
+                                    parentName: String(activeSettings.webhookZaloGroupName || 'Nhóm chốt HP'),
                                     phone: '',
                                     message: groupMessage,
                                     status: groupRes.ok ? 'sent' : 'failed',
