@@ -425,6 +425,13 @@ function applySmartWindowFilter(data: any) {
     return filtered;
 }
 
+function stripAdminOnlyGroupSettings(filtered: any): void {
+    if (filtered.settings) {
+        const { webhookZaloGroupId, webhookZaloGroupName, webhookZaloGroupEnabled, ...restSettings } = filtered.settings;
+        filtered.settings = restSettings;
+    }
+}
+
 /**
  * Filter data for PARENT role: only return data relevant to their student.
  * Hides: staff, income, expenses, payrolls, auditLogs, other students' data.
@@ -498,6 +505,7 @@ function applyParentFilter(data: any, studentId: string): any {
     filtered.auditLogs = [];
     filtered.rooms = [];
     filtered.sendJobs = [];
+    stripAdminOnlyGroupSettings(filtered);
 
     return filtered;
 }
@@ -561,6 +569,7 @@ function applyTeacherFilter(data: any, teacherId: string): any {
     filtered.auditLogs = [];
     filtered.staff = [];
     filtered.sendJobs = [];
+    stripAdminOnlyGroupSettings(filtered);
 
     return filtered;
 }

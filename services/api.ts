@@ -352,6 +352,15 @@ export async function sllScanGroups() {
     return response.json();
 }
 
+export async function zaloSendGroupMessage(groupId: string, message: string, className?: string) {
+    const response = await fetch('/api/zalo', {
+        method: 'POST',
+        headers: getHeaders(),
+        body: JSON.stringify({ action: 'send_group_message', groupId, message, className }),
+    });
+    return response.json();
+}
+
 export async function zaloSetChannel(channel: 'oa' | 'sll') {
     const response = await fetch('/api/zalo', {
         method: 'POST',

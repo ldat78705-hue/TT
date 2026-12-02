@@ -309,3 +309,19 @@ export function findDuplicateInHistory(params: {
 
     return { isDuplicate: false };
 }
+
+/**
+ * Formats a concise single-line notification for the manual fee-reconciliation Zalo group
+ * containing student full name, student ID, enrolled class name(s), and payment amount.
+ */
+export function formatWebhookGroupPaymentMessage(params: {
+    studentName: string;
+    studentId: string;
+    className?: string;
+    amount: number;
+}): string {
+    const displayName = (params.studentName || params.studentId || '').trim();
+    const displayClass = (params.className || '').trim() || 'Chưa xếp lớp';
+    const formattedAmount = `${Math.round(Number(params.amount) || 0).toLocaleString('vi-VN')}đ`;
+    return `✅ ${displayName} (${params.studentId}) - ${displayClass} - ${formattedAmount}`;
+}

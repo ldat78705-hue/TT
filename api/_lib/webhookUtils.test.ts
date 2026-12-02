@@ -6,6 +6,7 @@ import {
     extractBankTxnId,
     buildWebhookDedupInfo,
     findDuplicateInHistory,
+    formatWebhookGroupPaymentMessage,
 } from './webhookUtils.js';
 
 describe('Webhook Utils & Permanent Deduplication', () => {
@@ -192,5 +193,21 @@ describe('Webhook Utils & Permanent Deduplication', () => {
             amount: 450000,
         });
         expect(checkJan.isDuplicate).toBe(false);
+    });
+
+    it('formats concise Zalo group payment notification with student name, ID, class, and amount', () => {
+        expect(formatWebhookGroupPaymentMessage({
+            studentName: 'Nguyễn Tuấn Dương',
+            studentId: 'HS103',
+            className: 'Toán 9 cơ bản 2026',
+            amount: 900000,
+        })).toBe('✅ Nguyễn Tuấn Dương (HS103) - Toán 9 cơ bản 2026 - 900.000đ');
+
+        expect(formatWebhookGroupPaymentMessage({
+            studentName: 'Gia Linh',
+            studentId: 'HS219',
+            className: '',
+            amount: 400000,
+        })).toBe('✅ Gia Linh (HS219) - Chưa xếp lớp - 400.000đ');
     });
 });

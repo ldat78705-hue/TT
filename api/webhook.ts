@@ -13,6 +13,7 @@ import {
     extractStudentIdFromContent,
     buildWebhookDedupInfo,
     findDuplicateInHistory,
+    formatWebhookGroupPaymentMessage,
 } from './_lib/webhookUtils.js';
 
 // === Lớp 1: In-memory Confirmed Dedup Cache ===
@@ -371,76 +372,141 @@ export default async function webhookHandler(req: any, res: any) {
                 );
             } catch { /* silent */ }
 
-            // Gửi xác nhận thanh toán qua Zalo
+            // Gửi xác nhận thanh toán qua Zalo (PHHS + Nhóm Zalo chốt học phí)
             let zaloConfirmStatus = 'not_attempted';
             let zaloConfirmError = '';
+            let zaloGroupConfirmStatus = 'not_attempted';
+            let zaloGroupConfirmError = '';
             try {
-                const { getValidAccessToken, processTemplate, sendZaloMessage, isSLLChannel, getSLLConfig, sendViaSLL, saveMessageLog, normalizePhone } = await import('./zalo.js');
-                const template = settings.messageTemplates?.paymentConfirm ||
-                    'Anh/Chị phụ huynh con {studentName} thân mến,\n{centerName} xác nhận đã nhận học phí {amount} của con {studentName}.\nCảm ơn Anh/Chị đã đóng học phí đúng hạn!\nChúc con học tập tốt ạ.';
-                const message = processTemplate(template, {
-                    parentName: studentObj?.parentName || 'Phụ huynh',
-                    studentName: studentName,
-                    amount: `${amount.toLocaleString('vi-VN')}đ`,
-                    centerName: settings.name || 'Trung tâm',
-                });
-
+                const { getValidAccessToken, processTemplate, sendZaloMessage, isSLLChannel, getSLLConfig, sendViaSLL, sendGroupViaSLL, saveMessageLog, normalizePhone } = await import('./zalo.js');
                 const studentClasses = (freshData.classes || []).filter((c: any) => (c.studentIds || []).includes(studentId));
                 const className = studentClasses.map((c: any) => c.name).join(', ');
                 const msgLogColName = getCollectionNameFromCenterId(centerId);
                 const parentPhone = studentObj?.parentPhone || studentObj?.phone || '';
+                const pendingMessageLogs: any[] = [];
+                let attemptedSllToParent = false;
 
-                if (isSLLChannel(settings)) {
-                    if (parentPhone) {
-                        const sll = getSLLConfig(settings);
-                        if (sll.apiKey && sll.accountId) {
-                            const phone = normalizePhone(parentPhone);
-                            const result = await sendViaSLL(sll.baseUrl, sll.apiKey, sll.accountId, phone, message);
-                            zaloConfirmStatus = result.ok ? 'sent' : 'failed';
-                            zaloConfirmError = result.ok ? '' : (result.error || 'Lỗi SLL');
-                            await saveMessageLog(msgLogColName, [{
-                                id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
-                                timestamp: Date.now(),
-                                type: 'paymentConfirm',
-                                channel: 'sll',
-                                studentName: studentName || '',
-                                parentName: studentObj?.parentName || '',
-                                phone: phone,
-                                message: message,
-                                status: result.ok ? 'sent' : 'failed',
-                                reason: result.ok ? 'Đã gửi qua SLL (Webhook tự động)' : (result.error || 'Lỗi SLL'),
-                                className,
-                            }]);
+                // Phần 1: Gửi xác nhận cho PHHS (cô lập lỗi để không chặn gửi nhóm)
+                try {
+                    const template = settings.messageTemplates?.paymentConfirm ||
+                        'Anh/Chị phụ huynh con {studentName} thân mến,\n{centerName} xác nhận đã nhận học phí {amount} của con {studentName}.\nCảm ơn Anh/Chị đã đóng học phí đúng hạn!\nChúc con học tập tốt ạ.';
+                    const message = processTemplate(template, {
+                        parentName: studentObj?.parentName || 'Phụ huynh',
+                        studentName: studentName,
+                        amount: `${amount.toLocaleString('vi-VN')}đ`,
+                        centerName: settings.name || 'Trung tâm',
+                    });
+
+                    if (isSLLChannel(settings)) {
+                        if (parentPhone) {
+                            const sll = getSLLConfig(settings);
+                            if (sll.apiKey && sll.accountId) {
+                                attemptedSllToParent = true;
+                                const phone = normalizePhone(parentPhone);
+                                const result = await sendViaSLL(sll.baseUrl, sll.apiKey, sll.accountId, phone, message);
+                                zaloConfirmStatus = result.ok ? 'sent' : 'failed';
+                                zaloConfirmError = result.ok ? '' : (result.error || 'Lỗi SLL');
+                                pendingMessageLogs.push({
+                                    id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
+                                    timestamp: Date.now(),
+                                    type: 'paymentConfirm',
+                                    channel: 'sll',
+                                    studentName: studentName || '',
+                                    parentName: studentObj?.parentName || '',
+                                    phone: phone,
+                                    message: message,
+                                    status: result.ok ? 'sent' : 'failed',
+                                    reason: result.ok ? 'Đã gửi qua SLL (Webhook tự động)' : (result.error || 'Lỗi SLL'),
+                                    className,
+                                });
+                            } else {
+                                zaloConfirmStatus = 'skipped';
+                                zaloConfirmError = 'SLL chưa cấu hình apiKey/accountId';
+                            }
                         } else {
                             zaloConfirmStatus = 'skipped';
-                            zaloConfirmError = 'SLL chưa cấu hình apiKey/accountId';
+                            zaloConfirmError = 'Chưa có SĐT phụ huynh';
                         }
+                    } else if (settings.zaloOaEnabled && studentObj?.zaloUserId) {
+                        const tokenResult = await getValidAccessToken(centerId, settings);
+                        const oaResult = await sendZaloMessage(tokenResult.accessToken, studentObj.zaloUserId, message);
+                        const oaOk = !oaResult.error;
+                        zaloConfirmStatus = oaOk ? 'sent' : 'failed';
+                        zaloConfirmError = oaOk ? '' : (oaResult.message || 'Lỗi OA');
+                        pendingMessageLogs.push({
+                            id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
+                            timestamp: Date.now(),
+                            type: 'paymentConfirm',
+                            channel: 'oa',
+                            studentName: studentName || '',
+                            parentName: studentObj?.parentName || '',
+                            phone: parentPhone,
+                            message: message,
+                            status: oaOk ? 'sent' : 'failed',
+                            reason: oaOk ? 'Đã gửi qua OA (Webhook tự động)' : (oaResult.message || 'Lỗi OA'),
+                            className,
+                        });
                     } else {
                         zaloConfirmStatus = 'skipped';
-                        zaloConfirmError = 'Chưa có SĐT phụ huynh';
+                        zaloConfirmError = !settings.zaloOaEnabled ? 'OA chưa bật' : 'Chưa có Zalo userId';
                     }
-                } else if (settings.zaloOaEnabled && studentObj?.zaloUserId) {
-                    const tokenResult = await getValidAccessToken(centerId, settings);
-                    const oaResult = await sendZaloMessage(tokenResult.accessToken, studentObj.zaloUserId, message);
-                    const oaOk = !oaResult.error;
-                    zaloConfirmStatus = oaOk ? 'sent' : 'failed';
-                    zaloConfirmError = oaOk ? '' : (oaResult.message || 'Lỗi OA');
-                    await saveMessageLog(msgLogColName, [{
-                        id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
-                        timestamp: Date.now(),
-                        type: 'paymentConfirm',
-                        channel: 'oa',
-                        studentName: studentName || '',
-                        parentName: studentObj?.parentName || '',
-                        phone: parentPhone,
-                        message: message,
-                        status: oaOk ? 'sent' : 'failed',
-                        reason: oaOk ? 'Đã gửi qua OA (Webhook tự động)' : (oaResult.message || 'Lỗi OA'),
-                        className,
-                    }]);
-                } else {
-                    zaloConfirmStatus = 'skipped';
-                    zaloConfirmError = !settings.zaloOaEnabled ? 'OA chưa bật' : 'Chưa có Zalo userId';
+                } catch (parentZaloErr: any) {
+                    zaloConfirmStatus = 'error';
+                    zaloConfirmError = parentZaloErr?.message || String(parentZaloErr);
+                    console.error(`[Webhook] Zalo PHHS confirm failed for ${studentId}:`, zaloConfirmError);
+                    await logWebhookEvent(centerId, 'error', `Gạch nợ OK nhưng gửi Zalo PHHS thất bại cho ${studentId}: ${zaloConfirmError}`, { studentId, amount });
+                }
+
+                // Phần 2: Tự động gửi vào nhóm Zalo chốt học phí (nếu được bật & cấu hình Group ID)
+                const targetGroupId = String(settings.webhookZaloGroupId || '').trim();
+                if (settings.webhookZaloGroupEnabled && targetGroupId) {
+                    if (isSLLChannel(settings)) {
+                        const sll = getSLLConfig(settings);
+                        if (sll.apiKey && sll.accountId) {
+                            try {
+                                if (attemptedSllToParent) {
+                                    // Giãn cách 1.5s tránh dồn 2 request SLL liên tiếp gây rate-limit Zalo
+                                    await new Promise(r => setTimeout(r, 1500));
+                                }
+                                const groupMessage = formatWebhookGroupPaymentMessage({
+                                    studentName,
+                                    studentId,
+                                    className,
+                                    amount,
+                                });
+                                const groupRes = await sendGroupViaSLL(sll.baseUrl, sll.apiKey, sll.accountId, targetGroupId, groupMessage);
+                                zaloGroupConfirmStatus = groupRes.ok ? 'sent' : 'failed';
+                                zaloGroupConfirmError = groupRes.ok ? '' : (groupRes.error || 'Lỗi gửi nhóm SLL');
+                                pendingMessageLogs.push({
+                                    id: `msg_${Date.now()}_grp_${Math.random().toString(36).substring(2, 8)}`,
+                                    timestamp: Date.now(),
+                                    type: 'group',
+                                    channel: 'sll',
+                                    studentName: studentName || '',
+                                    parentName: String(settings.webhookZaloGroupName || 'Nhóm chốt HP'),
+                                    phone: '',
+                                    message: groupMessage,
+                                    status: groupRes.ok ? 'sent' : 'failed',
+                                    reason: groupRes.ok ? 'Tự động gửi nhóm chốt HP (Webhook)' : zaloGroupConfirmError,
+                                    className: className || 'Chưa xếp lớp',
+                                });
+                            } catch (grpErr: any) {
+                                zaloGroupConfirmStatus = 'error';
+                                zaloGroupConfirmError = grpErr?.message || String(grpErr);
+                                console.error(`[Webhook] Zalo group send failed for ${studentId}:`, zaloGroupConfirmError);
+                            }
+                        } else {
+                            zaloGroupConfirmStatus = 'skipped';
+                            zaloGroupConfirmError = 'SLL chưa cấu hình apiKey/accountId';
+                        }
+                    } else {
+                        zaloGroupConfirmStatus = 'skipped';
+                        zaloGroupConfirmError = 'Gửi nhóm chỉ hỗ trợ kênh SLL';
+                    }
+                }
+
+                if (pendingMessageLogs.length > 0) {
+                    await saveMessageLog(msgLogColName, pendingMessageLogs);
                 }
             } catch (zaloErr: any) {
                 zaloConfirmStatus = 'error';
@@ -454,6 +520,8 @@ export default async function webhookHandler(req: any, res: any) {
                 message: `Ghi nhận thanh toán ${amount.toLocaleString('vi-VN')}đ cho ${studentId} thành công.`,
                 zaloConfirm: zaloConfirmStatus,
                 zaloError: zaloConfirmError || undefined,
+                zaloGroupConfirm: zaloGroupConfirmStatus,
+                zaloGroupError: zaloGroupConfirmError || undefined,
             });
         } catch (opError) {
             console.error('Data Operation error:', opError);

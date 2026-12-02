@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useData } from '../../hooks/useDataContext';
 import { useAuth } from '../../hooks/useAuth';
 import { Table, SortConfig, Column } from '../common/Table';
@@ -7,6 +7,9 @@ import { ExportButton } from '../common/ExportButton';
 import { Pagination } from '../common/Pagination';
 import { ListItemCard } from '../common/ListItemCard';
 import { ConfirmationModal } from '../common/ConfirmationModal';
+import { ZaloGroupPicker } from '../common/ZaloGroupPicker';
+import { Button } from '../common/Button';
+import { zaloSendGroupMessage } from '../../services/api';
 import { formatVietnamDate } from '../../utils/date';
 import { useToast } from '../../context/ToastContext';
 import { ICONS } from '../../constants';
@@ -25,10 +28,10 @@ interface WebhookReportTabProps {
 }
 
 export const WebhookReportTab: React.FC<WebhookReportTabProps> = ({ startDate, endDate, classFilter }) => {
-    const { state, deleteTransaction } = useData();
+    const { state, deleteTransaction, updateSettings } = useData();
     const { role } = useAuth();
     const { showToast } = useToast();
-    const { transactions, students, classes } = state;
+    const { transactions, students, classes, settings } = state;
     const [searchQuery, setSearchQuery] = useState('');
     const [currentPage, setCurrentPage] = useState(1);
     const [sortConfig, setSortConfig] = useState<SortConfig<TransactionWithDetails> | null>({ key: 'date', direction: 'descending' });
@@ -36,7 +39,79 @@ export const WebhookReportTab: React.FC<WebhookReportTabProps> = ({ startDate, e
     const [isDeleting, setIsDeleting] = useState(false);
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
+    // Zalo group notification settings for auto-payments
+    const [showGroupConfig, setShowGroupConfig] = useState(false);
+    const [groupEnabled, setGroupEnabled] = useState<boolean>(!!settings?.webhookZaloGroupEnabled);
+    const [groupId, setGroupId] = useState<string>(settings?.webhookZaloGroupId || '');
+    const [groupName, setGroupName] = useState<string>(settings?.webhookZaloGroupName || '');
+    const [isSavingGroup, setIsSavingGroup] = useState(false);
+    const [isTestingGroup, setIsTestingGroup] = useState(false);
+
     const canDelete = role === UserRole.ADMIN || role === UserRole.MANAGER || role === UserRole.ACCOUNTANT;
+    const isAdmin = role === UserRole.ADMIN;
+    const canViewGroupConfig = canDelete;
+    const isSllReady = (settings?.zaloChannel || 'sll') === 'sll' && !!(settings?.sllApiKey && settings?.sllAccountId);
+
+    useEffect(() => {
+        setGroupEnabled(!!settings?.webhookZaloGroupEnabled);
+        setGroupId(settings?.webhookZaloGroupId || '');
+        setGroupName(settings?.webhookZaloGroupName || '');
+    }, [settings?.webhookZaloGroupEnabled, settings?.webhookZaloGroupId, settings?.webhookZaloGroupName]);
+
+    const handleSaveGroupConfig = async () => {
+        if (!isAdmin) return;
+        const trimmedId = groupId.trim();
+        if (groupEnabled && !trimmedId) {
+            showToast('Vui lòng chọn hoặc nhập Zalo Group ID trước khi bật.', 'error');
+            return;
+        }
+        setIsSavingGroup(true);
+        try {
+            await updateSettings({
+                ...settings,
+                webhookZaloGroupEnabled: groupEnabled && !!trimmedId,
+                webhookZaloGroupId: trimmedId || undefined,
+                webhookZaloGroupName: trimmedId ? (groupName.trim() || undefined) : undefined,
+            });
+            showToast(
+                groupEnabled && trimmedId
+                    ? `Đã lưu nhóm Zalo chốt học phí: ${groupName || trimmedId}`
+                    : 'Đã cập nhật cấu hình gửi nhóm Zalo.',
+                'success'
+            );
+            setShowGroupConfig(false);
+        } catch (err: any) {
+            showToast(err?.message || 'Lỗi khi lưu cấu hình nhóm Zalo', 'error');
+        } finally {
+            setIsSavingGroup(false);
+        }
+    };
+
+    const handleTestGroupSend = async () => {
+        const trimmedId = groupId.trim();
+        if (!trimmedId) {
+            showToast('Vui lòng chọn hoặc nhập Zalo Group ID để gửi thử.', 'error');
+            return;
+        }
+        setIsTestingGroup(true);
+        try {
+            const label = groupName.trim() || 'Chốt học phí tự động';
+            const res = await zaloSendGroupMessage(
+                trimmedId,
+                '✅ [Tin thử] Kết nối thông báo thanh toán tự động thành công!',
+                label
+            );
+            if (res.success) {
+                showToast(`Đã gửi tin thử vào nhóm ${groupName || trimmedId}`, 'success');
+            } else {
+                showToast(res.error || 'Gửi tin thử thất bại', 'error');
+            }
+        } catch (err: any) {
+            showToast(err?.message || 'Lỗi kết nối khi gửi tin thử', 'error');
+        } finally {
+            setIsTestingGroup(false);
+        }
+    };
 
     const reportData = useMemo(() => {
         // ✅ Filter webhook transactions — hỗ trợ cả custom bankKeyword (VCB, Techcombank, etc.)
@@ -204,6 +279,146 @@ export const WebhookReportTab: React.FC<WebhookReportTabProps> = ({ startDate, e
 
     return (
         <div className="space-y-4">
+            {canViewGroupConfig && (
+                <div className="border border-purple-200 dark:border-purple-800/70 rounded-xl bg-purple-50/60 dark:bg-purple-900/15 p-3.5">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 text-sm">
+                            <span className="font-semibold text-purple-900 dark:text-purple-200">
+                                💬 Nhóm Zalo báo chốt học phí tự động:
+                            </span>
+                            {settings?.webhookZaloGroupEnabled && settings?.webhookZaloGroupId ? (
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">
+                                    ✅ Đang bật — {settings.webhookZaloGroupName ? `${settings.webhookZaloGroupName} (${settings.webhookZaloGroupId})` : settings.webhookZaloGroupId}
+                                </span>
+                            ) : settings?.webhookZaloGroupId ? (
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
+                                    ⏸️ Đang tắt — {settings.webhookZaloGroupName || settings.webhookZaloGroupId}
+                                </span>
+                            ) : (
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300">
+                                    ⚪ Chưa cấu hình
+                                </span>
+                            )}
+                        </div>
+                        <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => setShowGroupConfig(prev => !prev)}
+                        >
+                            {showGroupConfig ? '▲ Thu gọn' : (isAdmin ? '⚙️ Cấu hình / Đổi nhóm' : '👁️ Xem cấu hình')}
+                        </Button>
+                    </div>
+
+                    {showGroupConfig && (
+                        <div className="mt-3 pt-3 border-t border-purple-200/80 dark:border-purple-800/60 space-y-3">
+                            {!isSllReady && (
+                                <div className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2">
+                                    ⚠️ Tính năng gửi nhóm Zalo chỉ hoạt động khi trung tâm đang dùng kênh <strong>Sổ Liên Lạc (SLL)</strong> đã cấu hình sẵn ở mục Cài đặt.
+                                </div>
+                            )}
+
+                            <label className="flex items-center gap-2 text-sm font-medium text-gray-800 dark:text-gray-200 cursor-pointer select-none">
+                                <input
+                                    type="checkbox"
+                                    checked={groupEnabled}
+                                    onChange={(e) => setGroupEnabled(e.target.checked)}
+                                    disabled={!isAdmin}
+                                    className="form-checkbox h-4 w-4 text-purple-600 rounded"
+                                />
+                                <span>Tự động gửi tin vào nhóm Zalo khi có học viên chuyển khoản thành công</span>
+                            </label>
+
+                            <div>
+                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                                    Zalo Group ID <span className="text-xs text-gray-400">(nhóm chốt học phí)</span>
+                                </label>
+                                <div className="flex gap-2 mt-1">
+                                    <input
+                                        type="text"
+                                        value={groupId}
+                                        onChange={(e) => {
+                                            const val = e.target.value;
+                                            setGroupId(val);
+                                            if (val.trim() !== (settings?.webhookZaloGroupId || '')) {
+                                                setGroupName('');
+                                            }
+                                        }}
+                                        disabled={!isAdmin}
+                                        className="form-input flex-1 text-sm"
+                                        placeholder="Chọn nhóm hoặc dán ID"
+                                    />
+                                    {isAdmin && (
+                                        <ZaloGroupPicker
+                                            onSelect={(id, name) => {
+                                                setGroupId(id);
+                                                setGroupName(name);
+                                                setGroupEnabled(true);
+                                            }}
+                                        />
+                                    )}
+                                </div>
+                                {groupName && (
+                                    <p className="text-xs text-purple-700 dark:text-purple-300 mt-1 font-medium">
+                                        Nhóm đã chọn: {groupName}
+                                    </p>
+                                )}
+                                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                                    Bấm &quot;Quét nhóm&quot; để tìm nhóm Zalo, hoặc dán Group ID thủ công
+                                </p>
+                            </div>
+
+                            <div className="text-xs bg-white/80 dark:bg-gray-800/80 border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2 text-gray-600 dark:text-gray-300">
+                                <span className="font-semibold">Mẫu tin gửi nhóm:</span>{' '}
+                                <code className="text-emerald-700 dark:text-emerald-300">
+                                    ✅ Nguyễn Tuấn Dương (HS103) - Toán 9 cơ bản 2026 - 900.000đ
+                                </code>
+                            </div>
+
+                            {isAdmin ? (
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        onClick={handleSaveGroupConfig}
+                                        isLoading={isSavingGroup}
+                                    >
+                                        💾 Lưu cấu hình
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        variant="secondary"
+                                        size="sm"
+                                        onClick={handleTestGroupSend}
+                                        isLoading={isTestingGroup}
+                                        disabled={!groupId.trim() || !isSllReady}
+                                    >
+                                        📨 Gửi tin thử
+                                    </Button>
+                                    {(groupId || groupEnabled) && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setGroupEnabled(false);
+                                                setGroupId('');
+                                                setGroupName('');
+                                            }}
+                                            className="text-xs text-red-500 hover:text-red-700 dark:text-red-400 px-2 py-1"
+                                        >
+                                            Xóa chọn nhóm
+                                        </button>
+                                    )}
+                                </div>
+                            ) : (
+                                <p className="text-xs text-gray-500 dark:text-gray-400">
+                                    ℹ️ Chỉ tài khoản Admin mới có quyền chỉnh sửa nhóm Zalo nhận thông báo.
+                                </p>
+                            )}
+                        </div>
+                    )}
+                </div>
+            )}
+
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                 <div className="flex items-center gap-3 w-full sm:w-auto">
                     <input

@@ -18,6 +18,9 @@ const mockState = vi.hoisted(() => ({
             zaloChannel: 'sll',
             sllApiKey: 'test-key',
             sllAccountId: 'acc-1',
+            webhookZaloGroupEnabled: false as boolean,
+            webhookZaloGroupId: undefined as string | undefined,
+            webhookZaloGroupName: undefined as string | undefined,
         },
     },
     dedupStore: new Map<string, any>(),
@@ -25,6 +28,9 @@ const mockState = vi.hoisted(() => ({
     atomicCallCount: 0,
     shouldThrowOnAtomic: false,
     sendViaSLLCount: 0,
+    sendGroupCalls: [] as Array<{ groupId: string; message: string }>,
+    sendGroupShouldFail: false,
+    savedMessageBatches: [] as any[][],
 }));
 
 vi.mock('./data.js', () => ({
@@ -116,7 +122,16 @@ vi.mock('./zalo.js', () => ({
         mockState.sendViaSLLCount++;
         return { ok: true };
     }),
-    saveMessageLog: vi.fn(async () => {}),
+    sendGroupViaSLL: vi.fn(async (_u: string, _k: string, _a: string, groupId: string, message: string) => {
+        mockState.sendGroupCalls.push({ groupId, message });
+        if (mockState.sendGroupShouldFail) {
+            return { ok: false, error: 'Zalo group unreachable' };
+        }
+        return { ok: true };
+    }),
+    saveMessageLog: vi.fn(async (_col: string, entries: any[]) => {
+        mockState.savedMessageBatches.push(entries);
+    }),
     normalizePhone: vi.fn((p: string) => p),
 }));
 
@@ -138,12 +153,22 @@ function createMockRes() {
 describe('webhookHandler E2E Deduplication', () => {
     beforeEach(() => {
         mockState.splitData.transactions = [];
-        mockState.splitData.students[0].balance = -400000;
+        mockState.splitData.students = [
+            { id: 'HS219', name: 'Gia Linh', parentName: 'Phu huynh', parentPhone: '0912345678', balance: -400000 },
+            { id: 'HS107', name: 'Nguyen Thi Thu Trang', parentName: 'PH 107', parentPhone: '0987654321', balance: 0 },
+        ];
+        mockState.splitData.classes = [{ id: 'L1', name: 'Toan 6', studentIds: ['HS219', 'HS107'] }];
+        mockState.splitData.settings.webhookZaloGroupEnabled = false;
+        mockState.splitData.settings.webhookZaloGroupId = undefined;
+        mockState.splitData.settings.webhookZaloGroupName = undefined;
         mockState.dedupStore.clear();
         mockState.webhookLogs = [];
         mockState.atomicCallCount = 0;
         mockState.shouldThrowOnAtomic = false;
         mockState.sendViaSLLCount = 0;
+        mockState.sendGroupCalls = [];
+        mockState.sendGroupShouldFail = false;
+        mockState.savedMessageBatches = [];
     });
 
     it('records payment once and blocks 100% duplicate even across restarts / different timestamps', async () => {
@@ -215,5 +240,77 @@ describe('webhookHandler E2E Deduplication', () => {
         expect(resRetry.statusCode).toBe(200);
         expect(resRetry.body.success).toBe(true);
         expect(mockState.splitData.transactions).toHaveLength(1);
+    });
+
+    it('sends concise group notification alongside parent confirm, blocks duplicates from group, and batches message logs cleanly', async () => {
+        mockState.splitData.settings.webhookZaloGroupEnabled = true;
+        mockState.splitData.settings.webhookZaloGroupId = 'grp-6789';
+        mockState.splitData.settings.webhookZaloGroupName = 'Tiền học phí 6789';
+
+        const sms = 'Thông báo biến động số dư TK 88xxx688 |GD: +400,000VND 02/12/26 18:42 |ND: HOC PHI HS219 085471';
+
+        const res1 = createMockRes();
+        await webhookHandler(
+            { method: 'POST', url: '/api/webhook?center=c1', headers: { host: 'localhost' }, body: { text: sms } },
+            res1
+        );
+        expect(res1.statusCode).toBe(200);
+        expect(res1.body.zaloConfirm).toBe('sent');
+        expect(res1.body.zaloGroupConfirm).toBe('sent');
+        expect(mockState.sendViaSLLCount).toBe(1);
+        expect(mockState.sendGroupCalls).toHaveLength(1);
+        expect(mockState.sendGroupCalls[0]).toEqual({
+            groupId: 'grp-6789',
+            message: '✅ Gia Linh (HS219) - Toan 6 - 400.000đ',
+        });
+        // Single batched saveMessageLog write with both PHHS paymentConfirm + group entries
+        expect(mockState.savedMessageBatches).toHaveLength(1);
+        expect(mockState.savedMessageBatches[0]).toHaveLength(2);
+        expect(mockState.savedMessageBatches[0].map((e: any) => e.type)).toEqual(['paymentConfirm', 'group']);
+
+        // Duplicate SMS must NEVER re-send to Zalo group
+        const resDup = createMockRes();
+        await webhookHandler(
+            { method: 'POST', url: '/api/webhook?center=c1', headers: { host: 'localhost' }, body: { text: sms } },
+            resDup
+        );
+        expect(resDup.body.duplicate).toBe(true);
+        expect(mockState.sendGroupCalls).toHaveLength(1);
+    });
+
+    it('still notifies Zalo group when student lacks parent phone or enrolled class, and isolates group send errors', async () => {
+        mockState.splitData.settings.webhookZaloGroupEnabled = true;
+        mockState.splitData.settings.webhookZaloGroupId = 'grp-6789';
+        mockState.splitData.settings.webhookZaloGroupName = 'Tiền học phí 6789';
+        mockState.splitData.students = [
+            { id: 'HS103', name: 'Nguyễn Tuấn Dương', parentName: '', parentPhone: '', balance: -900000 },
+        ];
+        mockState.splitData.classes = [];
+
+        const smsNoPhone = 'Thông báo biến động số dư TK 88xxx688 |GD: +900,000VND 02/12/26 18:42 |ND: HOC PHI HS103 085471';
+        const res = createMockRes();
+        await webhookHandler(
+            { method: 'POST', url: '/api/webhook?center=c1', headers: { host: 'localhost' }, body: { text: smsNoPhone } },
+            res
+        );
+        expect(res.statusCode).toBe(200);
+        expect(res.body.zaloConfirm).toBe('skipped');
+        expect(res.body.zaloGroupConfirm).toBe('sent');
+        expect(mockState.sendGroupCalls).toHaveLength(1);
+        expect(mockState.sendGroupCalls[0].message).toBe('✅ Nguyễn Tuấn Dương (HS103) - Chưa xếp lớp - 900.000đ');
+
+        // Failure in group delivery must NOT fail HTTP 200 payment recording
+        mockState.sendGroupShouldFail = true;
+        const smsFailGrp = 'Thông báo biến động số dư TK 88xxx688 |GD: +300,000VND 02/12/26 19:00 |ND: HOC PHI HS103 999999';
+        const resFail = createMockRes();
+        await webhookHandler(
+            { method: 'POST', url: '/api/webhook?center=c1', headers: { host: 'localhost' }, body: { text: smsFailGrp } },
+            resFail
+        );
+        expect(resFail.statusCode).toBe(200);
+        expect(resFail.body.success).toBe(true);
+        expect(resFail.body.zaloGroupConfirm).toBe('failed');
+        expect(resFail.body.zaloGroupError).toBe('Zalo group unreachable');
+        expect(mockState.splitData.transactions).toHaveLength(2);
     });
 });

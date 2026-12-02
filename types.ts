@@ -247,6 +247,9 @@ export interface CenterSettings {
   webhookAutoDescription?: string; // Template mô tả GD (default: 'Thanh toán HP tự động')
   webhookSecretKey?: string; // Secret key for webhook authentication
   webhookMaxAmount?: number; // Giới hạn số tiền tối đa 1 GD tự động (default: 50,000,000đ)
+  webhookZaloGroupEnabled?: boolean; // Tự động gửi báo thanh toán vào nhóm Zalo chốt học phí
+  webhookZaloGroupId?: string; // Zalo Group ID nhận thông báo thanh toán tự động
+  webhookZaloGroupName?: string; // Tên nhóm Zalo hiển thị trong mục Thanh toán tự động
   // Zalo Auto Tuition Reminder
   zaloAutoTuitionReminder?: boolean;  // Bật/tắt nhắc nhở HP tự động qua Zalo
   zaloTuitionReminderDays?: number;   // Số ngày HĐ UNPAID để gửi nhắc (default: 7)

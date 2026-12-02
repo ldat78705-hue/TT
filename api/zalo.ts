@@ -100,26 +100,40 @@ async function getZaloFollowers(accessToken: string, offset: number = 0, count: 
 }
 // ===== SLL (Sổ Liên Lạc) API Helpers =====
 
-export async function sendViaSLL(sllBaseUrl: string, sllApiKey: string, sllAccountId: string, phone: string, message: string, imageUrl?: string): Promise<{ok: boolean, error?: string, msgId?: string}> {
+async function postSLLExtSend(
+    sllBaseUrl: string,
+    sllApiKey: string,
+    sllAccountId: string,
+    payload: Record<string, any>,
+    timeoutMs = 30000
+): Promise<{ok: boolean, error?: string, msgId?: string}> {
     try {
         const url = `${sllBaseUrl}/api/zalo?p=ext/send&account=${sllAccountId}`;
-        const body: any = { phone, message };
-        if (imageUrl) body.imageUrl = imageUrl;
-        
         const res = await fetch(url, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
                 'x-api-key': sllApiKey,
             },
-            body: JSON.stringify(body),
-            signal: AbortSignal.timeout(30000),
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(timeoutMs),
         });
         const text = await res.text();
         try { return JSON.parse(text); } catch { return { ok: false, error: `SLL phản hồi không hợp lệ (HTTP ${res.status})` }; }
     } catch (err: any) {
-        return { ok: false, error: err.name === 'TimeoutError' ? 'SLL timeout (30s)' : (err.message || 'Lỗi kết nối SLL') };
+        const timeoutSec = Math.round(timeoutMs / 1000);
+        return { ok: false, error: err.name === 'TimeoutError' ? `SLL timeout (${timeoutSec}s)` : (err.message || 'Lỗi kết nối SLL') };
     }
+}
+
+export async function sendViaSLL(sllBaseUrl: string, sllApiKey: string, sllAccountId: string, phone: string, message: string, imageUrl?: string): Promise<{ok: boolean, error?: string, msgId?: string}> {
+    const body: Record<string, any> = { phone, message };
+    if (imageUrl) body.imageUrl = imageUrl;
+    return postSLLExtSend(sllBaseUrl, sllApiKey, sllAccountId, body, 30000);
+}
+
+export async function sendGroupViaSLL(sllBaseUrl: string, sllApiKey: string, sllAccountId: string, groupId: string, message: string): Promise<{ok: boolean, error?: string, msgId?: string}> {
+    return postSLLExtSend(sllBaseUrl, sllApiKey, sllAccountId, { groupId, message }, 15000);
 }
 
 export async function sendImageViaSLL(sllBaseUrl: string, sllApiKey: string, sllAccountId: string, phone: string, imageUrl: string, caption?: string): Promise<{ok: boolean, error?: string}> {
@@ -1522,14 +1536,7 @@ export default async function handler(req: any, res: any) {
                     return res.status(400).json({ error: 'Chưa cấu hình Sổ Liên Lạc' });
                 }
                 
-                const url = `${sll.baseUrl}/api/zalo?p=ext/send&account=${sll.accountId}`;
-                const sllRes = await fetch(url, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'x-api-key': sll.apiKey },
-                    body: JSON.stringify({ groupId, message: groupMsg.trim() }),
-                    signal: AbortSignal.timeout(15000),
-                });
-                const sllResult = await sllRes.json();
+                const sllResult = await sendGroupViaSLL(sll.baseUrl, sll.apiKey, sll.accountId, groupId, groupMsg.trim());
                 
                 // Save log
                 await saveMessageLog(colName, [{
